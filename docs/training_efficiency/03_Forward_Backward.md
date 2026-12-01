@@ -1,12 +1,12 @@
 ## Summary
-Techniques added continuously: covers the forward / backward chain from computing less (logits only at supervised positions, skipping a frozen LM head) → compilation (transformer blocks, variable-length inputs, static padding, guard management) → attention kernels (variable-length FA2 / FA3) → host overhead (RoPE cache) → numerical and memory stability (checkpointing, Z-loss).
-1. Project logits only at supervised positions: select rows first and project after, dropping the dense `[B, L, V]` logits
+Techniques added continuously:
+1. Project logits only at supervised positions: reduce memory used by the vocabulary projection
 2. Compile transformer blocks with `torch.compile`: fused kernels, fewer launches
-3. Make the compiler work on variable-length inputs (compile bundle): a set of targeted patches that stabilize the graph and the shapes
+3. Use the compile bundle: adapt variable-length inputs for model compilation
 
 ---
 
-## 1. Project logits only at supervised positions: select rows first and project after, dropping the dense `[B, L, V]` logits
+## 1. Project logits only at supervised positions: reduce memory used by the vocabulary projection
 
 **Idea**:
 
@@ -35,7 +35,7 @@ loss = F.cross_entropy(supervised_logits, labels[:, 1:][mask])
 ```
 
 Details that keep the change local:
-- the selection rides a forward pre-hook on the head, so the outer model call and its sharding boundary are unchanged;
+- selection uses a forward pre-hook on the head, leaving the outer model call and sharding boundaries unchanged;
 - sharded inputs are converted to replicated placement for the data-dependent gather;
 - every loss term (trajectory tokens, other supervised tokens) is computed from the same compact logits;
 - the selector runs under `torch.compiler.disable`, so block-wise compilation continues while the gather and the head stay eager;
@@ -53,7 +53,7 @@ Same-seed pairs. 2B (FSDP8, fixed batch, 1,000 steps):
 | 2B | median forward / backward | 2.173 s | 2.092 s | −3.7% |
 
 Notes:
-- The 45.7 GiB the device-memory peak lost is not one 7 GiB tensor: about 38 GiB was allocator cache and fragmentation left by variable-shape dense logits, and at least 6.32 GiB was the head output itself.
+- The 45.7 GiB reduction in peak device memory comes from more than removing one 7 GiB tensor: about 38 GiB was allocator cache and fragmentation caused by variable-shape dense logits, and at least 6.32 GiB was the head output itself.
 
 **When to use**: SFT training that computes loss from logits at only some positions and does not need the full `[B, L, V]` output. Fewer supervised positions mean greater projection and memory savings. This implementation targets the non-expert SFT path; direct callers of the head must handle the compact output.
 
@@ -87,7 +87,7 @@ After compilation, check graph-break and recompilation logs to confirm that the 
 
 **Experiment data**: (internal data, for reference)
 
-| Setting | Eager | Compiled | Change |
+| Configuration and timing convention | Eager | Compiled | Change |
 |---|---:|---:|---:|
 | 2B co-training, 1 node (dp_shard 8), FA3 in both arms, true wall s/step | 1.580 | 1.175 | −26% (1.34×) |
 | 2B S2 b4, Alpamayo1 stack, 16 nodes, campaign convention: mean s/step (stall-free forward/backward median) | 2.472 (1.524) | 2.281 (1.390) | −8% (−9%) |
@@ -101,7 +101,7 @@ Notes:
 
 ---
 
-## 3. Make the compiler work on variable-length inputs (compile bundle): a set of targeted patches that stabilize the graph and the shapes
+## 3. Use the compile bundle: adapt variable-length inputs for model compilation
 
 **Idea**:
 
@@ -109,7 +109,7 @@ Notes:
 
 A vision-language model can receive different sequence lengths in each batch. Its forward may also take different Python branches based on tensor contents or move data back to the CPU. These operations make it harder to optimize the computation as a whole, causing compilation failures, parts of the code to remain eager, or frequent recompilation.
 
-The compile bundle is a set of supporting changes: **prepare suitable computation for compilation and keep unsuitable parts outside the compiled regions**. It compiles per block, fixes the attention backend, pads sequence lengths to suitable multiples, and keeps the step that selects hidden states for loss computation according to the labels outside the compiled regions, in eager execution. A warmup before training triggers compilation ahead of steady-state execution.
+The compile bundle is a set of supporting changes: **prepare suitable computation for compilation and keep unsuitable parts outside the compiled regions**. It compiles per block, fixes the attention backend, pads sequence lengths to suitable multiples, and keeps the hidden-state selection from item 1 (selecting positions for loss computation according to the labels) outside the compiled regions, in eager execution. A warmup before training triggers compilation ahead of steady-state execution.
 
 **Implementation**: (sketch)
 

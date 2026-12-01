@@ -1,12 +1,12 @@
 ## Summary
 优化项持续更新:
-1. 只在被监督位置算 logits: 先选行再投影,省掉稠密的 `[B, L, V]` logits
+1. 只在被监督位置算 logits: 减少词表投影的显存占用
 2. 用 `torch.compile` 编译 transformer block: 融合 kernel,减少 launch
-3. 让编译器支持变长输入(compile bundle): 用一组针对性的 patch,把图和 shape 稳定下来
+3. 使用 compile bundle: 适配变长输入，支持模型编译
 
 ---
 
-## 1. 只在被监督位置算 logits: 先选行再投影,省掉稠密的 `[B, L, V]` logits
+## 1. 只在被监督位置算 logits: 减少词表投影的显存占用
 
 **思路**:
 
@@ -101,7 +101,7 @@ with torch.no_grad():
 
 ---
 
-## 3. 让编译器支持变长输入(compile bundle): 用一组针对性的 patch,把图和 shape 稳定下来
+## 3. 使用 compile bundle: 适配变长输入，支持模型编译
 
 **思路**:
 
