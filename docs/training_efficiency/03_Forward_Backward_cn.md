@@ -65,7 +65,7 @@ loss = F.cross_entropy(supervised_logits, labels[:, 1:][mask])
 
 ![单个 transformer block 的 kernel 流示意。eager：12 个独立 launch 的 kernel，matmul / attention（蓝色）之间夹着小的 element-wise kernel（橙色）；compiled：同样的 matmul，小 kernel 被融合成 6 个蓝色 kernel；右侧是一节点的实测：1.580 → 1.175 s/step，峰值显存 29.5 → 26.4 GiB。](assets/03_compiling_the_transformer_blocks_fused_kernels_fewer_launche.png)
 
-transformer 除了大矩阵乘法，还有 norm、激活、残差等许多小操作。eager 模式下，这些操作往往分别启动 GPU kernel，反复读写显存，并消耗 CPU 的 kernel 发射时间。每卡 batch 较小时，这些开销尤其明显，可能出现**设备利用率很高、MFU 却很低**的情况（MFU 见 [05 章第 5 项](05_Measurement_cn.md)）。
+transformer 除了大矩阵乘法，还有 norm、激活、残差等许多小操作。eager 模式下，这些操作往往分别启动 GPU kernel，反复读写显存，并消耗 CPU 的 kernel 发射时间。每卡 batch 较小时，这些开销尤其明显，可能出现**设备利用率很高、MFU 却很低**的情况（MFU 见 [05 章第 5 项](05_Efficiency_Measurement_cn.md)）。
 
 `torch.compile` 可以把多个小操作融合，减少 kernel 启动和中间张量的显存读写，也能优化反向计算。前提是相关代码能被编译器捕获；数据相关的 Python 分支、读取张量值，以及输入形状变化，都可能导致编译失败、回退或重复编译。`dynamic=True` 可帮助处理变化的输入长度，但仍需检查重编译日志。
 
@@ -83,7 +83,7 @@ with torch.no_grad():
     model(warmup_batch)
 ```
 
-编译后应检查 graph break 和重编译日志，确认目标 block 已成功编译。编译可能改变浮点运算顺序，loss 不一定与 eager 逐位一致，需要做数值一致性和模型质量验证（见 [06 章第 2 项](06_Methodology_cn.md)）。
+编译后应检查 graph break 和重编译日志，确认目标 block 已成功编译。编译可能改变浮点运算顺序，loss 不一定与 eager 逐位一致，需要做数值一致性和模型质量验证（见 [06 章第 2 项](06_Optimization_Validation_cn.md)）。
 
 **实验数据**:(内部数据供参考)
 
@@ -134,7 +134,7 @@ def select_supervised_rows(hidden, labels):
 | 指标 | 基线 | bundle + cuDNN attention | 变化 |
 |---|---:|---:|---:|
 | `iteration time` | 5.60 s | 3.30 s | 1.70 倍加速 |
-| OFU（见 [05 章第 5 项](05_Measurement_cn.md)） | 17.3% | 24.8% | +7.5 个百分点 |
+| OFU（见 [05 章第 5 项](05_Efficiency_Measurement_cn.md)） | 17.3% | 24.8% | +7.5 个百分点 |
 
 说明:
 

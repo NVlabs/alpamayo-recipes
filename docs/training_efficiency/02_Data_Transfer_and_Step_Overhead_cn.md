@@ -1,5 +1,7 @@
+# 02 数据传输与训练步开销
+
 ## Summary
-优化项持续更新: 覆盖 host 到 GPU 的数据传输(pinned memory、异步拷贝、与 collate 重叠)、训练 step 收尾(optimizer 更新之后)的同步(指标合并上报、控制流检查)，以及贯穿整个训练过程的 Python 运行时干扰(GC 冻结)。
+优化项持续更新: 覆盖 CPU 运行时开销（GC 冻结），以及 CPU 到 GPU 的数据传输（pinned memory、异步 H2D 拷贝、与 collate 重叠）。
 
 1. Python GC 在 warmup 后冻结: 避免全量回收拖慢单个 rank,并保证 resume 后同样生效
 2. pinned memory 与异步 H2D 拷贝: 让拷贝立即返回,压低 batch 到达的长尾

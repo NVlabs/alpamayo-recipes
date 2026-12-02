@@ -1,3 +1,5 @@
+# 05 Efficiency Measurement
+
 ## Summary
 This chapter covers how to measure and evaluate training efficiency, in the order the methods are used: how to measure and decompose a step (find out where the time goes first), how to compute cost and utilization, and continuous monitoring and supporting methods; it ends with a problem-localization table (find the bottleneck from a symptom). The item numbers below refer to the sections that follow.
 

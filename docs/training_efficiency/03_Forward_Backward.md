@@ -65,7 +65,7 @@ Notes:
 
 ![Two-row schematic of one transformer block's kernel stream. Eager: twelve separately launched kernels with small element-wise kernels (orange) between the matmul and attention kernels (blue). Compiled: the same matmuls with the small kernels fused into six blue kernels. The right side shows the measured one-node pair: 1.580 → 1.175 s per step, 29.5 → 26.4 GiB peak.](assets/03_compiling_the_transformer_blocks_fused_kernels_fewer_launche.png)
 
-Alongside large matrix multiplications, a transformer has many small operations such as normalization, activations and residual adds. In eager execution, these often launch separate GPU kernels, repeatedly read and write GPU memory, and consume CPU time issuing launches. These costs are especially visible at small per-GPU batch sizes and can produce **high device utilization but low MFU** (see [item 5 of chapter 05](05_Measurement.md)).
+Alongside large matrix multiplications, a transformer has many small operations such as normalization, activations and residual adds. In eager execution, these often launch separate GPU kernels, repeatedly read and write GPU memory, and consume CPU time issuing launches. These costs are especially visible at small per-GPU batch sizes and can produce **high device utilization but low MFU** (see [item 5 of chapter 05](05_Efficiency_Measurement.md)).
 
 `torch.compile` can fuse small operations, reducing kernel launches and memory traffic for intermediate tensors, and can also optimize backward computation. The code must be capturable: data-dependent Python branches, reading tensor values and changing input shapes can cause compilation failures, fallback or recompilation. `dynamic=True` can help with variable input lengths, but recompilation logs still need checking.
 
@@ -83,7 +83,7 @@ with torch.no_grad():
     model(warmup_batch)
 ```
 
-After compilation, check graph-break and recompilation logs to confirm that the target blocks compiled successfully. Compilation may change floating-point operation order, so loss need not be bitwise identical to eager execution; validate numerical agreement and model quality (see [item 2 of chapter 06](06_Methodology.md)).
+After compilation, check graph-break and recompilation logs to confirm that the target blocks compiled successfully. Compilation may change floating-point operation order, so loss need not be bitwise identical to eager execution; validate numerical agreement and model quality (see [item 2 of chapter 06](06_Optimization_Validation.md)).
 
 **Experiment data**: (internal data, for reference)
 
@@ -134,7 +134,7 @@ Configuration: 32B model, 32 H100 nodes, TP4 / FSDP4, fp32 master weights; timin
 | Metric | Baseline | Bundle + cuDNN attention | Change |
 |---|---:|---:|---:|
 | `iteration time` | 5.60 s | 3.30 s | 1.70× speedup |
-| OFU (see [item 5 of chapter 05](05_Measurement.md)) | 17.3% | 24.8% | +7.5 percentage points |
+| OFU (see [item 5 of chapter 05](05_Efficiency_Measurement.md)) | 17.3% | 24.8% | +7.5 percentage points |
 
 Notes:
 

@@ -1,5 +1,7 @@
+# 02 Data Transfer and Step Overhead
+
 ## Summary
-Techniques added continuously: covers the fixed per-step overheads that do not shrink when kernels get faster: host-to-GPU transfer (pinned memory, asynchronous copy, overlap with collate), synchronization at the end of a training step, after the optimizer update (fused metric reporting, control-flow check), and Python runtime interference that runs through the whole training process (GC freeze).
+Techniques added continuously: covers CPU runtime overhead (GC freezing) and CPU-to-GPU data transfer (pinned memory, asynchronous H2D copies, and overlap with collate).
 
 1. Freeze the Python GC after warmup: keep full collections from stalling a single rank, and make the freeze take effect after a resume too
 2. Pinned memory and asynchronous H2D copies: let the copy return at once and cut the tail of batch arrival
