@@ -83,7 +83,7 @@ with torch.no_grad():
     model(warmup_batch)
 ```
 
-编译后应检查 graph break 和重编译日志，确认目标 block 已成功编译。编译可能改变浮点运算顺序，loss 不一定与 eager 逐位一致，需要做数值一致性和模型质量验证（见 [06 章第 2 项](06_Optimization_Validation_cn.md)）。
+编译后应检查 graph break 和重编译日志，确认目标 block 已成功编译。编译可能改变浮点运算顺序，loss 不一定与 eager 逐位一致，需要做数值一致性和模型质量验证（见 [06 章第 1 项](06_Optimization_Validation_cn.md)）。
 
 **实验数据**:(内部数据供参考)
 

@@ -83,7 +83,7 @@ with torch.no_grad():
     model(warmup_batch)
 ```
 
-After compilation, check graph-break and recompilation logs to confirm that the target blocks compiled successfully. Compilation may change floating-point operation order, so loss need not be bitwise identical to eager execution; validate numerical agreement and model quality (see [item 2 of chapter 06](06_Optimization_Validation.md)).
+After compilation, check graph-break and recompilation logs to confirm that the target blocks compiled successfully. Compilation may change floating-point operation order, so loss need not be bitwise identical to eager execution; validate numerical agreement and model quality (see [item 1 of chapter 06](06_Optimization_Validation.md)).
 
 **Experiment data**: (internal data, for reference)
 

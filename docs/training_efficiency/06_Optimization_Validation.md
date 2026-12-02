@@ -1,40 +1,15 @@
 # 06 Optimization Validation
 
 ## Summary
-Techniques added continuously: validate performance gains through controlled comparisons, check kernel execution and numerical agreement, and verify input agreement and model quality after data-level changes.
+Techniques added continuously:
 
-1. Controlled comparisons: validate performance gains
-2. Kernel swaps: verify execution and numerical agreement
+1. Kernel swaps: verify execution and numerical agreement
+2. Controlled comparisons: validate performance gains
 3. Data-level changes: validate input agreement and model quality
 
 ---
 
-## 1. Controlled comparisons: validate performance gains
-
-**Idea**:
-
-A training speedup or slowdown may come from code changes, cluster load or node differences. Use **paired control and treatment runs under closely matched conditions**, following three steps: make the comparison fair → decompose and attribute → repeat to confirm.
-
-**Implementation**:
-
-1. **Make the comparison fair.** Change only the item under test; keep the remaining code, data order, seed, configuration and timing convention fixed. Where possible, run sequentially close in time on the same nodes and reverse the order to reduce environmental effects. Even within the same time window, check for bad nodes and avoid contention between concurrent jobs.
-2. **Decompose and attribute.** Compare `arrival`, forward, backward and host residual (see [item 3 of chapter 05](05_Efficiency_Measurement.md)), checking whether differences match the change's mechanism. Dataloaders can also affect forward/backward through CPU or memory contention; the affected phase alone does not establish a node problem. Evaluate dataloader changes across all steps to capture tail-latency improvements.
-3. **Repeat to confirm.** Repeat paired runs, using other nodes when needed, and check whether the direction and size of the gain are stable. If the difference is comparable to run-to-run variation, defer a speedup or regression conclusion.
-
-**Experiment data**: (internal data, for reference)
-
-The decode-output preallocation investigation (see [item 1 of chapter 01](01_Data_Loading.md)) illustrates how controlled comparisons help assess optimization gains:
-
-![Left: the risk of misreading total runtime differences. Right: paired testing and phase-level analysis.](assets/06_same_window_paired_runs_and_the_node_set_confound.png)
-
-- **Left: a single comparison can mislead.** The initial test was 3.8% slower, with 95.7% of the difference in forward/backward; on other nodes, it was 8.0% faster. Since the result changed with the environment, the original slowdown cannot be attributed directly to code.
-- **Right: pair, decompose and repeat.** Compare runs close in time on the same nodes where possible, split time by phase, then repeat to check that the difference is stable and matches expectations. The figure's claim of cancellation means reducing environmental interference, not guaranteeing its elimination.
-
-**When to use**: validating throughput optimizations, comparing training configurations and investigating performance regressions.
-
----
-
-## 2. Kernel swaps: verify execution and numerical agreement
+## 1. Kernel swaps: verify execution and numerical agreement
 
 **Idea**:
 
@@ -61,6 +36,31 @@ Validation when replacing FA2 with FA3:
 | Fixed-input block check | Output RMS error in the first language decoder block was 1.78e-3 |
 
 **When to use**: execution checks and numerical validation after replacing attention kernels, fused operators or compiler backends.
+
+---
+
+## 2. Controlled comparisons: validate performance gains
+
+**Idea**:
+
+A training speedup or slowdown may come from code changes, cluster load or node differences. Use **paired control and treatment runs under closely matched conditions**, following three steps: make the comparison fair → decompose and attribute → repeat to confirm.
+
+**Implementation**:
+
+1. **Make the comparison fair.** Change only the item under test; keep the remaining code, data order, seed, configuration and timing convention fixed. Where possible, run sequentially close in time on the same nodes and reverse the order to reduce environmental effects. Even within the same time window, check for bad nodes and avoid contention between concurrent jobs.
+2. **Decompose and attribute.** Compare `arrival`, forward, backward and host residual (see [item 3 of chapter 05](05_Efficiency_Measurement.md)), checking whether differences match the change's mechanism. Dataloaders can also affect forward/backward through CPU or memory contention; the affected phase alone does not establish a node problem. Evaluate dataloader changes across all steps to capture tail-latency improvements.
+3. **Repeat to confirm.** Repeat paired runs, using other nodes when needed, and check whether the direction and size of the gain are stable. If the difference is comparable to run-to-run variation, defer a speedup or regression conclusion.
+
+**Experiment data**: (internal data, for reference)
+
+The decode-output preallocation investigation (see [item 1 of chapter 01](01_Data_Loading.md)) illustrates how controlled comparisons help assess optimization gains:
+
+![Left: the risk of misreading total runtime differences. Right: paired testing and phase-level analysis.](assets/06_same_window_paired_runs_and_the_node_set_confound.png)
+
+- **Left: a single comparison can mislead.** The initial test was 3.8% slower, with 95.7% of the difference in forward/backward; on other nodes, it was 8.0% faster. Since the result changed with the environment, the original slowdown cannot be attributed directly to code.
+- **Right: pair, decompose and repeat.** Compare runs close in time on the same nodes where possible, split time by phase, then repeat to check that the difference is stable and matches expectations. The figure's claim of cancellation means reducing environmental interference, not guaranteeing its elimination.
+
+**When to use**: validating throughput optimizations, comparing training configurations and investigating performance regressions.
 
 ---
 
