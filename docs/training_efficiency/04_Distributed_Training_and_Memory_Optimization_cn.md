@@ -2,6 +2,7 @@
 
 ## Summary
 优化项持续更新: 围绕多 GPU 分布式训练的并行方法与配置选择、显存需求估算，以及计算与通信重叠的优化。
+
 1. 分布式训练并行方法与配置选择
 2. 估算显存需求，确定 FSDP 分片规模
 3. DeepSpeed ZeRO-2 的 overlap_comm 修复
@@ -52,7 +53,7 @@ TP1 × FSDP16 用约 2.7 倍的时间处理 4 倍样本，说明它在这组测�
 
 **思路**:
 
-![FSDP8 与 FSDP16 的每 GPU 状态显存估算及训练峰值示意。](assets/04_compute_the_trainable_state_floor_before_choosing_the_shard_.png)
+![FSDP8 与 FSDP16 的每 GPU 状态显存估算及训练峰值示意。](assets/04_trainable_state_floor_corrected.png)
 
 本项解决“需要多少路 FSDP 分片才能放下”。分片规模指一个 FSDP 分片组中的 GPU rank 数量，例如 FSDP4 表示由组内 4 个 rank 分片保存参数、梯度和优化器状态，通常每个 rank 对应一块 GPU。**先估算模型状态占用，再预留运行空间，减少第 1 项配置筛选中的 OOM 盲试。**
 
@@ -102,7 +103,7 @@ if state_gib >= gpu_capacity_gib:
 
 ---
 
-## 3. DeepSpeed ZeRO-2 的 overlap_comm 修复: 升级到 0.19.1 并去掉 comms_logger
+## 3. DeepSpeed ZeRO-2 的 overlap_comm 修复
 
 **思路**:
 

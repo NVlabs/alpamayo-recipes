@@ -12,7 +12,7 @@
 Two more categories are infrastructure:
 
 - **05 Efficiency Measurement** (runs through 01-04): per-rank telemetry, CUDA-event decomposition, MFU/HFU/OFU, regression bands on a fixed reference run — answers "how do you know which stage is slow"
-- **06 Optimization Validation** (runs through 01-04): same-window paired runs, bitwise-invariance gates, dose-response ladders, the falsification loop — answers "how do you prove a change actually works and didn't break correctness"
+- **06 Optimization Validation** (runs through 01-04): kernel execution and numerical checks, controlled performance comparisons, input agreement and model-quality validation — answers "how do you prove a change actually works and didn't break correctness"
 
 ## Note: Terminology
 

@@ -13,7 +13,7 @@
 另外两类是基础设施:
 
 - **05 训练效率测量**(贯穿 01-04):per-rank telemetry、CUDA-event 分解、MFU/HFU/OFU、固定参照跑的 regression bands — 回答"怎么知道哪一段慢"
-- **06 优化验证**(贯穿 01-04):same-window paired runs、bitwise-invariance 门禁、dose-response ladder、证伪循环 — 回答"怎么证明一个改动真的生效、且没有破坏正确性"
+- **06 优化验证**(贯穿 01-04):kernel 生效与数值检查、性能对照测试、输入一致性与模型质量验证 — 回答"怎么证明一个改动真的生效、且没有破坏正确性"
 
 
 

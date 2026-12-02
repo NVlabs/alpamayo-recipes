@@ -1,5 +1,8 @@
+# 03 Forward & Backward
+
 ## Summary
 Techniques added continuously:
+
 1. Project logits only at supervised positions: reduce memory used by the vocabulary projection
 2. Compile transformer blocks with `torch.compile`: fused kernels, fewer launches
 3. Use the compile bundle: adapt variable-length inputs for model compilation
@@ -35,6 +38,7 @@ loss = F.cross_entropy(supervised_logits, labels[:, 1:][mask])
 ```
 
 Details that keep the change local:
+
 - selection uses a forward pre-hook on the head, leaving the outer model call and sharding boundaries unchanged;
 - sharded inputs are converted to replicated placement for the data-dependent gather;
 - every loss term (trajectory tokens, other supervised tokens) is computed from the same compact logits;
@@ -53,6 +57,7 @@ Same-seed pairs. 2B (FSDP8, fixed batch, 1,000 steps):
 | 2B | median forward / backward | 2.173 s | 2.092 s | −3.7% |
 
 Notes:
+
 - The 45.7 GiB reduction in peak device memory comes from more than removing one 7 GiB tensor: about 38 GiB was allocator cache and fragmentation caused by variable-shape dense logits, and at least 6.32 GiB was the head output itself.
 
 **When to use**: SFT training that computes loss from logits at only some positions and does not need the full `[B, L, V]` output. Fewer supervised positions mean greater projection and memory savings. This implementation targets the non-expert SFT path; direct callers of the head must handle the compact output.
@@ -93,6 +98,7 @@ After compilation, check graph-break and recompilation logs to confirm that the 
 | 2B S2 b4, Alpamayo1 stack, 16 nodes, campaign convention: mean s/step (stall-free forward/backward median) | 2.472 (1.524) | 2.281 (1.390) | −8% (−9%) |
 
 Notes:
+
 - The gain is largest where the step is launch- or bandwidth-bound (small per-GPU batch, many small operations, a full backward) and shrinks to a few percent where large multiplications or collectives dominate, or the backbone is frozen.
 - Compilation adds startup overhead on the first run and whenever recompilation is needed. Longer training runs are more likely to offset this cost; evaluate startup time alongside steady-state step time.
 - Compare eager and compiled execution on one node with the attention kernel held fixed, check recompilation logs, then scale to multiple nodes.

@@ -1,5 +1,8 @@
+# 03 前向反向
+
 ## Summary
 优化项持续更新:
+
 1. 只在被监督位置算 logits: 减少词表投影的显存占用
 2. 用 `torch.compile` 编译 transformer block: 融合 kernel,减少 launch
 3. 使用 compile bundle: 适配变长输入，支持模型编译
@@ -35,6 +38,7 @@ loss = F.cross_entropy(supervised_logits, labels[:, 1:][mask])
 ```
 
 几个让改动保持局部的细节：
+
 - 选行挂在 head 的 forward pre-hook 上，外层 model 调用和 sharding 边界都不变；
 - 分片（sharded）的输入先转成 replicated 再做数据相关的 gather；
 - 所有 loss 项（trajectory token、其它监督 token）都从同一份紧凑 logits 算；
@@ -53,6 +57,7 @@ loss = F.cross_entropy(supervised_logits, labels[:, 1:][mask])
 | 2B | forward / backward 中位数 | 2.173 s | 2.092 s | −3.7% |
 
 说明:
+
 - 设备显存降低的 45.7 GiB 并不只是“一个 7 GiB 张量”的功劳：拆解后，约 38 GiB 是变长稠密 logits 造成的 allocator cache 与碎片，至少 6.32 GiB 是 head 输出本身。
 
 **适用场景**:只用部分位置的 logits 计算 loss、且不需要完整 `[B, L, V]` 输出的 SFT 训练。需要监督的位置越少，节省的投影和显存越多；本实现用于非 expert 的 SFT 路径，直接调用 head 的代码需适配紧凑输出。
@@ -93,6 +98,7 @@ with torch.no_grad():
 | 2B S2 b4，Alpamayo1，16 节点，campaign 口径：均值 s/step（括号内为无严重 stall 的 forward/backward 中位数） | 2.472 (1.524) | 2.281 (1.390) | −8%（−9%） |
 
 说明:
+
 - 收益在 launch / 带宽受限的场景最大（小的每卡 batch、小操作多、完整反向）；当大 matmul 或集合通信主导，或 backbone 冻结时，收益缩小到几个百分点。
 - 编译会增加首次运行和重新编译时的启动开销，长时间训练更容易抵消这部分成本；评估时应同时考虑启动时间和稳态每步耗时。
 - 先在单节点上固定 attention kernel，对比 eager 与 compiled，并检查重编译日志，再扩展到多节点。

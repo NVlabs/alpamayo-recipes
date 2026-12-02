@@ -2,9 +2,10 @@
 
 ## Summary
 Techniques added continuously: covers parallel methods and configuration selection, memory requirement estimation, and overlapping computation with communication in multi-GPU distributed training.
+
 1. Distributed training parallel methods and configuration selection
 2. Estimate memory requirements to choose the FSDP shard size
-3. The DeepSpeed ZeRO-2 overlap_comm fix: upgrade to 0.19.1 and remove comms_logger
+3. The DeepSpeed ZeRO-2 overlap_comm fix
 
 ---
 
@@ -52,7 +53,7 @@ TP1 × FSDP16 processes four times as many samples in about 2.7 times the time, 
 
 **Idea**:
 
-![Per-GPU state-memory estimates at FSDP8 and FSDP16, compared with the measured training peak.](assets/04_compute_the_trainable_state_floor_before_choosing_the_shard_.png)
+![Per-GPU state-memory estimates at FSDP8 and FSDP16, compared with the measured training peak.](assets/04_trainable_state_floor_corrected.png)
 
 This item asks how much FSDP sharding is needed to fit. Shard size here means the number of GPU ranks in an FSDP shard group. FSDP4, for example, shards parameters, gradients and optimizer states across four ranks, typically one GPU per rank. **Estimate model-state memory first, then reserve runtime space to reduce trial-and-error OOMs when screening configurations in item 1.**
 
@@ -102,7 +103,7 @@ Notes:
 
 ---
 
-## 3. The DeepSpeed ZeRO-2 overlap_comm fix: upgrade to 0.19.1 and remove comms_logger
+## 3. The DeepSpeed ZeRO-2 overlap_comm fix
 
 **Idea**:
 
