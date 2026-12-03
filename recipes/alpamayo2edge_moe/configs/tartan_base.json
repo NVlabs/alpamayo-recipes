@@ -1,0 +1,36 @@
+{
+  "schema": "edge_moe_plan_v1",
+  "domains": [
+    "tartan"
+  ],
+  "base_checkpoint": "/path/to/base-checkpoint",
+  "experts": {
+    "tartan": "/path/to/completed-offroad-checkpoint"
+  },
+  "output_root": "/path/to/new-moe-run",
+  "datasets": {
+    "tartan": {
+      "train_manifest": "/path/to/tartan-train.jsonl",
+      "eval_manifest": "/path/to/tartan-val-qualified.jsonl",
+      "full_rule_eval_manifest": "/path/to/tartan-val-all-rule-passed.jsonl",
+      "eval_split": "val"
+    }
+  },
+  "reasoning": false,
+  "diagnostic_only": false,
+  "experiment_profile": "tartan_source_frame_trajectory_only_v1",
+  "release_admitted": false,
+  "rank": 64,
+  "seed": 43,
+  "proxy_fit_per_domain": 188,
+  "proxy_validation_per_domain": 12,
+  "router_steps": 200,
+  "router_learning_rate": 0.001,
+  "oracle_temperature": 0.3,
+  "calibration_steps": 25,
+  "calibration_learning_rate": 1e-05,
+  "max_length": 32768,
+  "top_k": 1,
+  "routed_state": "selected",
+  "run_core_calibration": true
+}

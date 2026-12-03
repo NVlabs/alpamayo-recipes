@@ -1,0 +1,157 @@
+{
+  "secondary_cohorts": {
+    "mixed_tartan1_and_2": {
+      "count": 3993,
+      "metrics": {
+        "base": 3.5519607537371733,
+        "expert": 3.2972785825471633,
+        "moe": 3.3401873480216038
+      }
+    },
+    "tartan1_diagnostic": {
+      "count": 849,
+      "metrics": {
+        "base": 8.449074376877796,
+        "expert": 8.53425239887202,
+        "moe": 8.52556345707863
+      }
+    },
+    "qualified_development_698": {
+      "count": 698,
+      "metrics": {
+        "base": 1.080430423196527,
+        "expert": 0.5066133356362846,
+        "moe": 0.5465258551816482
+      }
+    }
+  },
+  "tartan_dataset": "TartanDrive 2.0",
+  "tartan_primary_cohort": "All structurally supported rule-passed TartanDrive 2.0 validation anchors; not filtered by model error",
+  "validation_used_for_sft_selection": true,
+  "metric": "minADE@6 XY over 0.1\u20135.0 s (metres)",
+  "candidate_count": 6,
+  "models": {
+    "base": "Alpamayo 2 Edge base",
+    "expert": "Off-road expert",
+    "moe": "MoE (top-1)"
+  },
+  "populations": {
+    "tartan": 3144,
+    "pai": 1055
+  },
+  "matched_successful": {
+    "tartan": 3144,
+    "pai": 1055
+  },
+  "failures": {
+    "tartan": {
+      "base": [],
+      "expert": [],
+      "moe": []
+    },
+    "pai": {
+      "base": [],
+      "expert": [],
+      "moe": []
+    }
+  },
+  "source_artifacts": {
+    "tartan": {
+      "base": {
+        "sha256": "d71917bde4a96032c9743ed143af5c0b3e3e55ea5d80d6f8c35ab762a42c5c90",
+        "run_identity_sha256": "55c5fed006fa7ade8bfff85acf89aa81c85b45eab6ca7af58431f65f7de1c69d"
+      },
+      "expert": {
+        "sha256": "bda28aeb071be6efd826900cc1c801fa1ef9ec599636a146b3fafa69c3860094",
+        "run_identity_sha256": "55c5fed006fa7ade8bfff85acf89aa81c85b45eab6ca7af58431f65f7de1c69d"
+      },
+      "moe": {
+        "sha256": "8d9e5c55045740b04e221d4821992dcb23cf9bf4bfeed1ad7cfe43dad53f536a",
+        "run_identity_sha256": "55c5fed006fa7ade8bfff85acf89aa81c85b45eab6ca7af58431f65f7de1c69d"
+      }
+    },
+    "pai": {
+      "base": {
+        "sha256": "2edf39d2e17466a2142f09d281fb8a5b8aff25fc46a32aa4b244e2388625de67",
+        "run_identity_sha256": "55c5fed006fa7ade8bfff85acf89aa81c85b45eab6ca7af58431f65f7de1c69d"
+      },
+      "expert": {
+        "sha256": "29b713950d02efc10632bf8585e65387822a050bebe5a160ae72a96313abc2cf",
+        "run_identity_sha256": "55c5fed006fa7ade8bfff85acf89aa81c85b45eab6ca7af58431f65f7de1c69d"
+      },
+      "moe": {
+        "sha256": "7ed0db57f599fa58aa2d8a11c5b78945d14faf3ff9319dbebafcfe483c4bd9da",
+        "run_identity_sha256": "55c5fed006fa7ade8bfff85acf89aa81c85b45eab6ca7af58431f65f7de1c69d"
+      }
+    }
+  },
+  "navigation": false,
+  "coc": false,
+  "moe_top_k": 1,
+  "core_calibration_performed": true,
+  "tartan_source_frame_verified": false,
+  "metrics": {
+    "tartan": {
+      "base": 2.229553162755498,
+      "expert": 1.8830957676426447,
+      "moe": 1.9399378834575407
+    },
+    "pai": {
+      "base": 0.7439370500698183,
+      "expert": 0.8837899241693719,
+      "moe": 0.8347255733329734
+    }
+  },
+  "confidence_intervals": {
+    "tartan": {
+      "base": [
+        1.0441443720961454,
+        2.5197666151381304
+      ],
+      "expert": [
+        0.8119914996016133,
+        2.048022353684923
+      ],
+      "moe": [
+        0.8280905147084207,
+        2.102620557641617
+      ]
+    },
+    "pai": {
+      "base": [
+        0.7003675454135764,
+        0.7920690073766146
+      ],
+      "expert": [
+        0.8322615136707825,
+        0.9395281538868787
+      ],
+      "moe": [
+        0.7831678977854204,
+        0.8871931973558815
+      ]
+    }
+  },
+  "claim_moe_better_than_both_models_on_both_domains": false,
+  "bootstrap": {
+    "replicates": 1000,
+    "seed": 43,
+    "tartan_group": "recording_day",
+    "pai_group": "official_clip",
+    "interpretation": "Tartan: descriptive percentile ranges from only 3 recording-day clusters, not interpretable as 95% coverage. PAI: individual nominal 95% bootstrap intervals; no paired-significance claim."
+  },
+  "expert_selection": {
+    "epoch": 8,
+    "global_step": 832,
+    "training_stopped_epoch": 13,
+    "training_stopped_step": 1352,
+    "planned_epoch_cap": 20,
+    "planned_step_cap": 2080,
+    "validation_count": 698,
+    "development_minade_m": 0.5066133356362846
+  },
+  "selected_routed_state": "calibrated",
+  "source_reported_all_metrics_recomputed": true,
+  "all_metrics_recomputed": true,
+  "blog_modified": false
+}

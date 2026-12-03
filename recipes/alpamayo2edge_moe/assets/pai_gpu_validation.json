@@ -1,0 +1,15 @@
+{
+  "native_pai_cli_passed": true,
+  "observations": 2,
+  "successful": 2,
+  "metrics": {
+    "fde_at_best_ade_5s_xy_m": 0.622783688419509,
+    "meanade_5s_all6_xy_m": 0.6860163622470697,
+    "minade_5s_best6_xy_m": 0.20980566033885772,
+    "minfde_5s_best6_xy_m": 0.5246527186733932
+  },
+  "candidate_count": 6,
+  "navigation": false,
+  "coc": false,
+  "public_entrypoint": "python -m alpamayo2edge_moe.evaluate_pai"
+}

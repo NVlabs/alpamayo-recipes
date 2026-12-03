@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[project]
+name = "alpamayo2edge-robotics-sft"
+version = "0.1.0"
+description = "Supervised fine-tuning for the Alpamayo 2 Edge for Robotics model"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = "==3.12.*"
+dependencies = [
+  "alpamayo2-edge-robotics",
+  "a2e-robotics-rendering",
+  "alpamayo-recipes",
+  "torch==2.8.0",
+  "torchvision==0.23.0",
+  "transformers==5.17.0",
+  "accelerate>=1.12.0",
+  "deepspeed==0.19.1",
+  "hydra-core>=1.3.2",
+  "omegaconf>=2.3",
+  "numpy>=2.0",
+  "pillow>=11.0",
+  "pyarrow",
+  "av>=15",
+  "safetensors>=0.8.0",
+]
+
+[project.optional-dependencies]
+flash = ["flash-attn==2.8.3"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+# This folder is the package alpamayo2edge_robotics_sft, whatever the folder itself is
+# called: a source distribution and an editable install both hold it. The tests are not
+# part of the package.
+[tool.setuptools]
+packages = [
+  "alpamayo2edge_robotics_sft",
+  "alpamayo2edge_robotics_sft.configs",
+  "alpamayo2edge_robotics_sft.models",
+]
+
+[tool.setuptools.package-dir]
+alpamayo2edge_robotics_sft = "."
+
+[tool.setuptools.package-data]
+alpamayo2edge_robotics_sft = ["configs/*.yaml", "configs/**/*.yaml", "configs/**/*.json"]
+
+[dependency-groups]
+dev = ["pytest>=8.0.0"]
+
+# The inference package and the rendering library come from one repository at one commit.
+# To move to another commit, change `rev` in both lines and run `uv lock`.
+[tool.uv.sources]
+alpamayo-recipes = { path = "../../src", editable = true }
+alpamayo2-edge-robotics = { git = "https://github.com/NVlabs/alpamayo2-edge-robotics.git", rev = "43ad0a2734b3ffdf848ef3bb41ceb26019d3aaf8" }
+a2e-robotics-rendering = { git = "https://github.com/NVlabs/alpamayo2-edge-robotics.git", rev = "43ad0a2734b3ffdf848ef3bb41ceb26019d3aaf8", subdirectory = "rendering" }
+flash-attn = { url = "https://github.com/Dao-AILab/flash-attention/releases/download/v2.8.3/flash_attn-2.8.3+cu12torch2.8cxx11abiTRUE-cp312-cp312-linux_x86_64.whl" }
+
+[tool.ruff]
+line-length = 100
