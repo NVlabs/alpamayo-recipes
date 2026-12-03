@@ -257,6 +257,22 @@ def test_recipe_packages_keep_recipe_local_metadata() -> None:
             ]
             assert "alpamayo-recipes" in pyproject["dependency-groups"]["shared"]
             assert "shared" in pyproject["tool"]["uv"]["default-groups"]
+        elif recipe_dir.name == "alpamayo2edge_moe":
+            # The MoE package depends on the sibling Edge SFT recipe.
+            assert pyproject["tool"]["setuptools"]["package-dir"] == {recipe_dir.name: "."}
+            assert pyproject["tool"]["setuptools"]["packages"] == [recipe_dir.name]
+            assert "alpamayo2edge-sft" in dependencies
+            assert uv_sources["alpamayo2edge-sft"] == {
+                "path": "../alpamayo2edge_sft", "editable": True
+            }
+            continue
+        elif recipe_dir.name == "alpamayo2edge_robotics_sft":
+            # Explicit package names: a source distribution then holds the package.
+            assert "alpamayo-recipes" in dependencies
+            assert pyproject["tool"]["setuptools"]["package-dir"] == {recipe_dir.name: "."}
+            assert pyproject["tool"]["setuptools"]["packages"] == [
+                recipe_dir.name, f"{recipe_dir.name}.configs", f"{recipe_dir.name}.models"
+            ]
         else:
             package_finder = pyproject["tool"]["setuptools"]["packages"]["find"]
             assert "alpamayo-recipes" in dependencies
@@ -379,11 +395,13 @@ def test_cpu_workflow_uses_standalone_paths_and_explicit_api_doubles() -> None:
         "python .github/scripts/export_edge_cpu_lock.py --check",
         ".github/requirements/pylock.alpamayo2edge-cpu.toml",
         "recipes/alpamayo2edge_sft/tests --edge-release-stub",
+        "recipes/alpamayo2edge_moe/tests",
         ".github/requirements/alpamayo2edge-deepspeed-contract.txt",
         "--no-deps --no-build-isolation --require-hashes",
         "--require-deepspeed-contracts",
     ):
         assert required in commands
+    assert text.count('      - "recipes/alpamayo2edge_moe/**"') == 2
     assert "pull_request_target:" not in text
     assert "${{ secrets." not in text
     assert "persist-credentials: false" in text

@@ -1,0 +1,34 @@
+{
+  "engineering_only": true,
+  "native_inference_passed": true,
+  "public_moe_prediction_parity": true,
+  "rows": [
+    {
+      "sample_id": "tartan:2023-10-26-14-42-35_turnpike_afternoon_fall:1698345811564628",
+      "prediction_shape": [
+        6,
+        64,
+        3
+      ],
+      "prediction_max_abs_difference_m": 0.0,
+      "parity_at_1mm": true
+    },
+    {
+      "sample_id": "tartan:2023-10-26-14-42-35_turnpike_afternoon_fall:1698345812564813",
+      "prediction_shape": [
+        6,
+        64,
+        3
+      ],
+      "prediction_max_abs_difference_m": 0.0,
+      "parity_at_1mm": true
+    }
+  ],
+  "bank_sha256": "93db8f2bf627ffb2f98424ee59120b24930f9d7b0b42b8d58a870d8cb73f99d7",
+  "selected_state_sha256": "51e74433218a780bd5e5e5dccea27092dd7376162157d1864eb365f925c626d0",
+  "reference_sha256": "8d9e5c55045740b04e221d4821992dcb23cf9bf4bfeed1ad7cfe43dad53f536a",
+  "trajectory_only": true,
+  "top_k": 1,
+  "selected_from": "calibrated",
+  "scope": "Two-observation check of the Tartan reader, shared-backbone bank, selected routers and cores, and native six-candidate inference. This stored check does not establish full-cohort reproduction."
+}

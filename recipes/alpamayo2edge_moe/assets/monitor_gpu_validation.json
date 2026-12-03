@@ -1,0 +1,10 @@
+{
+  "engineering_only": true,
+  "optimizer_updates": 0,
+  "requested_anchors": 2,
+  "evaluated_anchors": 2,
+  "gpu_ranks": 8,
+  "empty_ranks": 6,
+  "complete": true,
+  "false_convergence_prevented": true
+}

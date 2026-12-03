@@ -9,6 +9,7 @@ on:
       - ".github/requirements/alpamayo2edge-deepspeed-contract.txt"
       - ".github/requirements/pylock.stage1-vlm-cpu.toml"
       - "recipes/alpamayo2edge_sft/**"
+      - "recipes/alpamayo2edge_moe/**"
       - "tests/test_ci_baseline.py"
       - "tests/test_prepare_pai_annotations.py"
       - "tests/test_recipe_static_contracts.py"
@@ -24,6 +25,7 @@ on:
       - ".github/requirements/alpamayo2edge-deepspeed-contract.txt"
       - ".github/requirements/pylock.stage1-vlm-cpu.toml"
       - "recipes/alpamayo2edge_sft/**"
+      - "recipes/alpamayo2edge_moe/**"
       - "tests/test_ci_baseline.py"
       - "tests/test_prepare_pai_annotations.py"
       - "tests/test_recipe_static_contracts.py"
@@ -96,3 +98,6 @@ jobs:
           recipes/alpamayo2edge_sft/tests --edge-release-stub
           --require-deepspeed-contracts
           tests/test_prepare_pai_annotations.py tests/test_recipe_static_contracts.py
+
+      - name: Run MoE CPU regression tests
+        run: python -m pytest -q -p no:cacheprovider recipes/alpamayo2edge_moe/tests

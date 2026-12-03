@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+_target_: alpamayo2edge_robotics_sft.models.trainable.TrainableAlpamayo2EdgeRobotics.from_pretrained
+# Folder of the released checkpoint, or its Hugging Face repository id.
+pretrained_model_name_or_path: ???
+# Dtype the weights are loaded in. DeepSpeed computes with their BF16 values and updates FP32
+# master weights that start from those values.
+dtype: float32
+# Attention kernel: flash_attention_2 (needs BF16 on a GPU) or sdpa.
+attn_implementation: flash_attention_2
