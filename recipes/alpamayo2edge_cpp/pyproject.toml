@@ -1,0 +1,62 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[project]
+name = "alpamayo2edge-cpp"
+version = "0.1.0"
+description = "C++ inference engine for Alpamayo 2 Edge on DRIVE AGX Thor, with a server for closed-loop simulation"
+readme = "README.md"
+license = "Apache-2.0 AND MIT"   # MIT covers the third-party code that NOTICE lists, which gives its license terms.
+license-files = ["LICENSE", "NOTICE"]
+requires-python = "==3.12.*"
+# The engine does not use Python. These dependencies are for the simulator server in serve/ and the checkpoint tool in
+# tools/: the preprocessing package of the model, PyTorch, and the packages for the network protocol. Installing the
+# project also builds the engine with `make` (setup.py).
+dependencies = [
+  "alpamayo-recipes",   # Shared package of this repository, declared by every recipe. This recipe does not import it.
+  "alpamayo2-edge",
+  "huggingface-hub>=1.0,<2",
+  "msgpack>=1.1",
+  "numpy>=2.0",
+  "torch==2.10.0",
+  "torchvision==0.25.0",
+  "websockets>=15",
+]
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+# Map `alpamayo2edge_cpp` to this project root so sdists keep all package paths inside the archive root.
+[tool.setuptools]
+packages = ["alpamayo2edge_cpp", "alpamayo2edge_cpp.serve"]
+
+[tool.setuptools.package-dir]
+alpamayo2edge_cpp = "."
+
+# The engine and the runner, built by setup.py with `make`.
+[tool.setuptools.package-data]
+alpamayo2edge_cpp = ["build/libalpamayo2edge.so", "build/a2e_run"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux'"]
+# alpamayo2-edge pins torch 2.8.0 and torchvision 0.23.0. The server uses only the prompt, image processor, and action
+# space code of that package and was tested with PyTorch 2.10.0 (CUDA 13).
+override-dependencies = [
+  "torch==2.10.0",
+  "torchvision==0.25.0",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
+
+[tool.uv.sources]
+alpamayo-recipes = { path = "../../src", editable = true }
+alpamayo2-edge = { git = "https://github.com/NVlabs/alpamayo2-edge.git", rev = "5453797111a2070a9706965c565b0bf1059deef9" }
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
+
+[tool.ruff]
+line-length = 120

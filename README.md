@@ -87,6 +87,7 @@ End-to-end recipes for the Alpamayo VLA models, covering supervised fine-tuning 
 | [`recipes/alpamayo1_5_speculative_decoding/`](recipes/alpamayo1_5_speculative_decoding/README.md) | Alpamayo 1.5 Domino and DFlash2 draft training with SpecForge | Speculative Decoding |
 | [`recipes/alpamayo1_5_quant/`](recipes/alpamayo1_5_quant/README.md) | Alpamayo 1.5 quantization with Model Optimizer Toolkit — FP8 and NVFP4 + FP8 Mixed Precision | Quantization |
 | [`recipes/alpamayo2edge_edgellm/`](recipes/alpamayo2edge_edgellm/README.md) | Alpamayo2-Edge export, FP8 quantization, engine build and inference on DRIVE AGX Thor with TensorRT Edge-LLM | Deployment |
+| [`recipes/alpamayo2edge_cpp/`](recipes/alpamayo2edge_cpp/README.md) | Alpamayo 2 Edge C++ inference on DRIVE AGX Thor with ahead-of-time compiled CUDA kernels and a server for closed-loop simulation | Deployment |
 
 **What you can adapt:** fine-tune on your own driving or robotic navigation data, adjust the camera count and sensor configuration, and swap reward functions for the RL recipe. See each recipe README for supported inputs and hardware requirements.
 

@@ -1,0 +1,6 @@
+include Makefile LICENSE NOTICE
+graft include
+graft src
+graft kernels
+graft tools
+graft docs

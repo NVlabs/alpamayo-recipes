@@ -273,6 +273,13 @@ def test_recipe_packages_keep_recipe_local_metadata() -> None:
             assert pyproject["tool"]["setuptools"]["packages"] == [
                 recipe_dir.name, f"{recipe_dir.name}.configs", f"{recipe_dir.name}.models"
             ]
+        elif recipe_dir.name == "alpamayo2edge_cpp":
+            # Explicit package names: a source distribution then holds the package.
+            assert "alpamayo-recipes" in dependencies
+            assert pyproject["tool"]["setuptools"]["package-dir"] == {recipe_dir.name: "."}
+            assert pyproject["tool"]["setuptools"]["packages"] == [
+                recipe_dir.name, f"{recipe_dir.name}.serve"
+            ]
         else:
             package_finder = pyproject["tool"]["setuptools"]["packages"]["find"]
             assert "alpamayo-recipes" in dependencies

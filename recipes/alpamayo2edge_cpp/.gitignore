@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+
+# Build outputs
+build/
+*.so
+*.o
+
+# Weights and data
+*.safetensors
+*.npy
+*.npz
+
+# Secrets and local settings
+.env
+.env.*
+*.token
+
+# Editors
+.vscode/
+.idea/

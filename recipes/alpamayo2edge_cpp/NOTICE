@@ -1,0 +1,92 @@
+Alpamayo 2 Edge on DRIVE AGX Thor: C++ inference engine (alpamayo2edge_cpp)
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+Licensed under the Apache License, Version 2.0: see LICENSE.
+
+
+Third-party notices
+-------------------
+
+This recipe includes code from two third-party projects, MegaKittens and
+ThunderKittens, with modifications for DRIVE AGX Thor. It does not include
+either project as a whole. Two of the files below are modified copies of
+MegaKittens source files: they keep MegaKittens' copyright notice and are
+under its MIT License as well as the recipe's Apache License, Version 2.0.
+The other files below hold code adapted from the two projects. The header
+comment of each file names the upstream files it comes from. The license
+terms of both projects follow.
+
+  MegaKittens (github.com/HazyResearch/Megakernels, branch mk-v2-llama,
+  commit ebf5bc0bebada6708d9ade080389898d863d7890)
+      kernels/megakernel/megakernel_runtime.cuh: a modified copy of
+          csrc/megakittens.cuh, csrc/schema.cuh, csrc/utils.cuh,
+          csrc/controller.cuh and csrc/workers.cuh, inlined into one file
+          (Apache-2.0 AND MIT)
+      kernels/megakernel/itypes/noop.cuh: a modified copy of
+          csrc/itypes/noop.cuh (Apache-2.0 AND MIT)
+      kernels/megakernel/*.cu: the program in each megakernel source,
+          adapted from the code that megakittens/dispatcher.py generates
+
+  ThunderKittens (github.com/HazyResearch/ThunderKittens,
+  commit 4b0aa30da67ba4466c2079695183f428fd6ce0bf)
+      kernels/megakernel/megakernel_primitives.cuh: portions adapted from the
+          headers under include/common, include/types and include/ops
+
+
+MegaKittens license
+-------------------
+
+MIT License
+
+Copyright (c) 2025 HazyResearch
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+ThunderKittens license
+----------------------
+
+MIT License
+
+Copyright (c) 2024-2026 HazyResearch
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Model weights and data
+----------------------
+
+This recipe does not include model weights or data. Checkpoints and
+datasets are obtained separately and have their own license terms.
