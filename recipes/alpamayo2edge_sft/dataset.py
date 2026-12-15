@@ -6,6 +6,7 @@
 import json
 import logging
 from collections.abc import Mapping, Sequence
+from copy import copy
 from pathlib import Path
 from typing import Any
 
@@ -256,6 +257,13 @@ class PhysicalAIDataset(Dataset):
         if type(epoch) is not int or epoch < 0:
             raise ValueError("epoch must be a nonnegative integer")
         self._epoch.fill_(epoch)
+
+    def for_epoch(self, epoch: int) -> "PhysicalAIDataset":
+        """Share clip data, but isolate the keyframe epoch from the trainer's callbacks."""
+        snapshot = copy(self)
+        snapshot._epoch = self._epoch.clone()
+        snapshot.set_epoch(epoch)
+        return snapshot
 
     def _random_t0_us(self, index: int) -> int:
         margin = max(-int(self.frame_offsets_us[0]), -int(self.front_frame_offsets_us[0]),
