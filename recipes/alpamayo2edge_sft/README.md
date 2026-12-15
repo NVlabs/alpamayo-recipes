@@ -533,7 +533,14 @@ torchrun --standalone --nproc_per_node 8 -m alpamayo2edge_sft.train_hf \
   trainer.report_to=wandb trainer.run_name="$RUN_NAME"
 ```
 
-For joint training with the released Cosmos3-Edge model, append either or both
+For an eight-GPU PAI run on H20-3e, select `TRAIN_CONFIG=sft_joint_h20`
+before the training command above. This optional profile combines ZeRO-2,
+four examples per GPU, two accumulation steps, grouped vision attention,
+joint preprocessing and asynchronous epoch prefetch. It retains the standard
+validation and checkpoint schedule. See the [H20 benchmark guide](benchmark/README.md)
+for memory requirements, individual switches and measured results.
+
+For the default joint recipe with the released Cosmos3-Edge model, append either or both
 of these optional Hydra overrides. Both optimizations default to off.
 
 ```bash
