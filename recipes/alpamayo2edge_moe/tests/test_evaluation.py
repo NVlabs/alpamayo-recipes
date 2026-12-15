@@ -3,10 +3,12 @@
 
 """Cosmos3-Edge routing boundary probes with real tensor/cache mechanics and a tiny sampler."""
 
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 import torch
+from alpamayo2_edge.models.alpamayo2_edge import Cot
 from torch import nn
 
 from alpamayo2edge_moe import evaluation as e
@@ -99,18 +101,26 @@ def batch():
     )
 
 
-def sampler(model, *, data, **kwargs):
+def sampler(model, *, data, other_cot_end=4, **kwargs):
     assert set(data) == {"tokenized_data", "ego_history_xyz", "ego_history_rot"}
     assert data["ego_history_xyz"].shape == (1, 1, 20, 3)
     out = model._generate_with_shared_prefill(
         data["tokenized_data"], SimpleNamespace(do_sample=True), n_samples_total=6
     )
     assert out.sequences.shape[0] == out.past_key_values.batch == 6
-    # Three visible nonpadding context tokens; diffusion positions follow at four.
-    mask = torch.tensor([[[[-float("inf"), 0.0, 0.0, 0.0, 0.0]]]]).expand(6, 1, 1, 5)
-    xyz = model._sample_actions(
-        out.past_key_values, 4, None, mask, 6, torch.device("cpu"), kwargs["diffusion_kwargs"]
+    # The first CoT sees three tokens: two visible prompt tokens and one generated token.
+    offsets = torch.tensor([4] + [other_cot_end] * 5)
+    cot = Cot(
+        sequences=out.sequences,
+        prompt_length=3,
+        cache=out.past_key_values,
+        length=int(offsets.max()),
+        offsets=offsets,
+        rope_deltas=out.rope_deltas,
+        prefix_mask=data["tokenized_data"]["attention_mask"].expand(6, -1),
+        samples_per_cot=1,
     )
+    xyz = model._sample_actions(cot, kwargs["diffusion_kwargs"])
     return (
         xyz.reshape(1, 1, 6, 64, 3),
         torch.eye(3).expand(1, 1, 6, 64, 3, 3),
@@ -130,9 +140,17 @@ def descriptor(monkeypatch):
     )
 
 
-def test_native20_dynamic_slots_generated_context_and_cache_expansion():
+@pytest.mark.parametrize("other_cot_end", [4, 6])
+def test_native20_dynamic_slots_generated_context_and_cache_expansion(other_cot_end):
+    """Longer CoTs in other rows must not move the first CoT's context boundary."""
     model, controller = TinyEdge(), Controller()
-    result = e.predict_native(model, batch(), "same-source", controller, native_sampler=sampler)
+    result = e.predict_native(
+        model,
+        batch(),
+        "same-source",
+        controller,
+        native_sampler=partial(sampler, other_cot_end=other_cot_end),
+    )
     assert controller.selections[0] == ("stage1", (3,))
     assert result["features"]["stage1"].shape == result["features"]["stage2"].shape == (1, 102)
     assert torch.equal(result["features"]["stage1"][0, :4], torch.full((4,), 3.0))
