@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-from alpamayo2_edge.models.alpamayo2_edge import Cot
 from torch import nn
 
 from alpamayo2edge_moe import evaluation as e
@@ -109,16 +108,11 @@ def sampler(model, *, data, other_cot_end=4, **kwargs):
     )
     assert out.sequences.shape[0] == out.past_key_values.batch == 6
     # The first CoT sees three tokens: two visible prompt tokens and one generated token.
-    offsets = torch.tensor([4] + [other_cot_end] * 5)
-    cot = Cot(
-        sequences=out.sequences,
+    # The fields of alpamayo2_edge's ``Cot`` that the routing hook reads.
+    cot = SimpleNamespace(
         prompt_length=3,
-        cache=out.past_key_values,
-        length=int(offsets.max()),
-        offsets=offsets,
-        rope_deltas=out.rope_deltas,
+        offsets=torch.tensor([4] + [other_cot_end] * 5),
         prefix_mask=data["tokenized_data"]["attention_mask"].expand(6, -1),
-        samples_per_cot=1,
     )
     xyz = model._sample_actions(cot, kwargs["diffusion_kwargs"])
     return (
