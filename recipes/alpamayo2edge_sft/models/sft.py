@@ -418,6 +418,21 @@ class Alpamayo2EdgeSFTMixin:
                 input_ids, traj_data, self.config.traj_ids,
             )
 
+    def _joint_rope_index(self, **inputs):
+        cache = getattr(self, "_rope_layout_cache", None)
+        if cache is not None and self.training:
+            return cache(self.vlm.model, **inputs)
+        return self.vlm.model.get_rope_index(**inputs)
+
+    def _joint_trajectory_targets(self, input_ids, traj_data):
+        if self.training and getattr(self, "_share_trajectory_fit", False):
+            from alpamayo2edge_sft.models.joint_preprocessing import dense_trajectory_targets
+
+            targets = dense_trajectory_targets(self, input_ids, traj_data)
+            if targets is not None:
+                return targets
+        return self._fuse_training_trajectories(input_ids, traj_data), None
+
     def _vlm_loss(self, outputs, tokenized_data, labels_mask, *, joint=False):
         """Project supervised predictors and compute the selected token objective."""
         labels = tokenized_data["input_ids"].clone()
@@ -520,7 +535,7 @@ class Alpamayo2EdgeSFTMixin:
             raise ValueError("A future-start token must not be a padding position")
         positions = tokenized_data.get("position_ids")
         if positions is None:
-            positions, rope_deltas = self.vlm.model.get_rope_index(
+            positions, rope_deltas = self._joint_rope_index(
                 input_ids=ids,
                 mm_token_type_ids=tokenized_data.get("mm_token_type_ids", torch.zeros_like(ids)),
                 image_grid_thw=tokenized_data.get("image_grid_thw"),
@@ -609,7 +624,7 @@ class Alpamayo2EdgeSFTMixin:
         if getattr(self.vlm, "is_gradient_checkpointing", False):
             raise ValueError("Joint training requires trainer.gradient_checkpointing=false")
         tokenized_data = self._prepare_vlm_inputs(tokenized_data)
-        tokenized_data["input_ids"] = self._fuse_training_trajectories(
+        tokenized_data["input_ids"], fitted_action = self._joint_trajectory_targets(
             tokenized_data["input_ids"], traj_data
         )
         ids = tokenized_data["input_ids"]
@@ -620,7 +635,7 @@ class Alpamayo2EdgeSFTMixin:
         anchor_columns = anchors.long().argmax(dim=1)
         positions = tokenized_data.get("position_ids")
         if positions is None:
-            positions, rope_deltas = self.vlm.model.get_rope_index(
+            positions, rope_deltas = self._joint_rope_index(
                 input_ids=ids,
                 mm_token_type_ids=tokenized_data.get("mm_token_type_ids", torch.zeros_like(ids)),
                 image_grid_thw=tokenized_data.get("image_grid_thw"),
@@ -654,6 +669,7 @@ class Alpamayo2EdgeSFTMixin:
         expert_output = self._run_expert_training(
             traj_data, SimpleNamespace(past_key_values=expert_cache), visible,
             expert_start_positions=expert_start,
+            fitted_action=fitted_action,
         )
         expert_loss = expert_output.loss * self.config.loss_weights.get("future_traj", 1.0)
         return Alpamayo2EdgeSFTOutput(
@@ -707,12 +723,23 @@ class Alpamayo2EdgeSFTMixin:
             logits = cap * torch.tanh(logits / cap)
         return Alpamayo2EdgeSFTOutput(loss=loss, logits=logits, expert_diffusion=loss.detach())
 
+    def _expert_training_action(self, trajectories, fitted_action):
+        if fitted_action is not None:
+            return fitted_action
+        return self.expert.action_space.traj_to_action(
+            traj_history_xyz=trajectories["ego_history_xyz"],
+            traj_history_rot=trajectories["ego_history_rot"],
+            traj_future_xyz=trajectories["ego_future_xyz"],
+            traj_future_rot=trajectories["ego_future_rot"],
+        ).reshape(-1, *self.expert.action_space.get_action_space_dims()).float()
+
     def _run_expert_training(
         self,
         traj_data: dict[str, torch.Tensor],
         vlm_outputs: Any,
         cache_attention_mask: torch.Tensor | None,
         expert_start_positions: torch.Tensor | None = None,
+        fitted_action: torch.Tensor | None = None,
     ) -> Alpamayo2EdgeSFTOutput:
         """Run expert training while keeping trajectory fitting and beta sampling in float32."""
         float_traj_data = {
@@ -722,16 +749,7 @@ class Alpamayo2EdgeSFTMixin:
         with CPUCholesky(), torch.autocast(
             float_traj_data["ego_history_xyz"].device.type, enabled=False
         ):
-            action = (
-                self.expert.action_space.traj_to_action(
-                    traj_history_xyz=float_traj_data["ego_history_xyz"],
-                    traj_history_rot=float_traj_data["ego_history_rot"],
-                    traj_future_xyz=float_traj_data["ego_future_xyz"],
-                    traj_future_rot=float_traj_data["ego_future_rot"],
-                )
-                .reshape(-1, *self.expert.action_space.get_action_space_dims())
-                .float()
-            )
+            action = self._expert_training_action(float_traj_data, fitted_action)
             future_traj_data = self._flow_matching_targets(action)
 
         batch_size = future_traj_data["noisy_x"].shape[0]

@@ -533,6 +533,22 @@ torchrun --standalone --nproc_per_node 8 -m alpamayo2edge_sft.train_hf \
   trainer.report_to=wandb trainer.run_name="$RUN_NAME"
 ```
 
+For joint training with the released Cosmos3-Edge model, append either or both
+of these optional Hydra overrides. Both optimizations default to off.
+
+```bash
+  +joint_preprocessing.cache_mrope=true \
+  +joint_preprocessing.fast_trajectory=true
+```
+
+The mRoPE cache holds the last batch's position IDs and deltas. It checks the
+modality spans, attention mask, image grids, tensor metadata and merge factor on
+each call. Video inputs use the original implementation. The trajectory path
+fits each dense batch once and shares the unquantized FP32 actions between the
+future-token encoder and the expert. It keeps the Cholesky factors on CPU until
+the matching solve. The original path handles mixed batches, partial blocks and
+incompatible action spaces. Neither option changes the checkpoint format.
+
 For ONCE/Tartan, adapter overrides belong under `driving.train` or `driving.val`,
 for example `driving.train.sample_stride_seconds=4`. Defaults use all complete
 windows, five requested front-camera slots at `[-2, -1, -0.5, -0.1, 0]` seconds,
