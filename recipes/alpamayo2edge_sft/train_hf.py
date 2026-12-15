@@ -40,6 +40,11 @@ def train(config: DictConfig) -> None:
     training_args = training_arguments(config)
     model = instantiate(config.model, _convert_="partial")
     preprocessing = config.get("joint_preprocessing", {})
+    if preprocessing.get("grouped_vision_sdpa", False):
+        from alpamayo2edge_sft.models.vision_grouped_sdpa import enable_grouped_sdpa
+
+        enabled = enable_grouped_sdpa(model.vlm.model.visual.encoder)
+        logger.info("Grouped vision SDPA enabled=%s", enabled)
     if preprocessing.get("cache_mrope", False):
         from alpamayo2edge_sft.models.joint_preprocessing import RopeLayoutCache
 
