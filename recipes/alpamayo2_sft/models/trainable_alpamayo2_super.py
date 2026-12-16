@@ -3,22 +3,21 @@
 
 """Training extension for the released Alpamayo 2 Super model."""
 
+import json
 from contextlib import nullcontext
 from dataclasses import dataclass
-import json
 from pathlib import Path
 from typing import Any, Self
 
 import torch
+from alpamayo2_super.models.alpamayo2_super import Alpamayo2Super
+from alpamayo2_super.models.utils import IGNORE_INDEX, compute_next_token_loss, fuse_traj_tokens
 from safetensors.torch import load_file
 from transformers.integrations.deepspeed import (
     _load_state_dict_into_zero3_model,
     is_deepspeed_zero3_enabled,
 )
 from transformers.utils import ModelOutput
-
-from alpamayo2_super.models.alpamayo2_super import Alpamayo2Super
-from alpamayo2_super.models.utils import IGNORE_INDEX, compute_next_token_loss, fuse_traj_tokens
 
 
 @dataclass
@@ -34,9 +33,23 @@ class Alpamayo2SuperSFTOutput(ModelOutput):
 class TrainableAlpamayo2Super(Alpamayo2Super):
     """Add VLM and expert SFT behavior to Alpamayo 2 Super."""
 
-    def __init__(self, config, training_stage: str = "vlm") -> None:
+    trim_prefix_logits = False
+
+    def __init__(
+        self,
+        config,
+        training_stage: str = "vlm",
+        keep_last_text_layers: int = 0,
+        trim_prefix_logits: bool = False,
+    ) -> None:
         super().__init__(config)
         self.set_training_stage(training_stage)
+        if keep_last_text_layers and not 0 < keep_last_text_layers <= len(
+            self.vlm.model.language_model.layers
+        ):
+            raise ValueError("keep_last_text_layers exceeds the decoder depth or is negative")
+        self.keep_last_text_layers = keep_last_text_layers
+        self.trim_prefix_logits = trim_prefix_logits
 
     @classmethod
     def from_pretrained(
@@ -122,6 +135,10 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
     ) -> None:
         """Enable checkpointing on the nested VLM."""
         self.vlm.gradient_checkpointing_enable(gradient_checkpointing_kwargs)
+        # These layers are the first to release their saved activations in backward.
+        if self.keep_last_text_layers:
+            for layer in self.vlm.model.language_model.layers[-self.keep_last_text_layers :]:
+                layer.gradient_checkpointing = False
 
     def gradient_checkpointing_disable(self) -> None:
         """Disable checkpointing on the nested VLM."""
@@ -159,6 +176,13 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
         if labels_mask is not None:
             labels = torch.where(labels_mask, labels, IGNORE_INDEX)
 
+        trim = self.trim_prefix_logits and labels_mask is not None
+        if trim and labels.size(1) > 1:
+            # Keep the predecessor of the earliest target across all rows. All-false
+            # masks give offset zero. The transformer still sees the full prompt.
+            offset = labels_mask[:, 1:].any(dim=0).int().argmax().item()
+            labels = labels[:, offset:]
+            tokenized_data["logits_to_keep"] = labels.size(1)
         outputs = self.vlm(**tokenized_data, use_cache=False)
         logits = outputs.logits
         cap = float(getattr(self.config, "logit_cap", 0.0))
@@ -180,7 +204,7 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
         other_loss *= self.config.loss_weights.get("others", 1.0)
         return Alpamayo2SuperSFTOutput(
             loss=future_traj_loss + other_loss,
-            logits=logits,
+            logits=None if trim else logits,
             future_traj_ce=future_traj_loss.detach(),
             others_ce=other_loss.detach(),
         )

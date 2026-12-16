@@ -173,6 +173,16 @@ torchrun \
 Stage 1 trains the VLM and freezes the expert. The vision encoder uses one tenth of the language
 model learning rate.
 
+On one node with eight H20-3e GPUs, use `--nnodes=1 --nproc_per_node=8` with
+`--config-name sft_stage1_h20` and a fresh output directory. This opt-in configuration
+uses dynamic padding, projects the supervised suffix, saves activations for the last
+12 text layers and queues five batches per worker. With masked labels it returns
+losses without full logits. Use `sft_stage1` for consumers that need dense logits.
+
+The [H20 measurements](benchmark/stage1/README.md) cover one short PAI epoch.
+See [benchmark instructions](benchmark/README.md) for the cumulative sweep and
+Nsight capture. The optimized configuration needs extra GPU and pinned host memory.
+
 Example log lines:
 
 ```text
