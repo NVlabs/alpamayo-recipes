@@ -23,6 +23,29 @@ class TrainingArguments(HuggingFaceTrainingArguments):
 class Alpamayo2SuperTrainer(Trainer):
     """Trainer extension that applies per-module learning-rate multipliers."""
 
+    def get_batch_samples(self, *args, **kwargs):
+        batches, count = super().get_batch_samples(*args, **kwargs)
+        if batches and "cache_ref" in batches[0]:
+            from alpamayo2_sft.expert_kv import PrefixLoader
+
+            if getattr(self, "_prefix_loader", None) is None:
+                self._prefix_loader = PrefixLoader(self.args.device)
+            self._prefix_loader.start(batches)
+        return batches, count
+
+    def compute_loss(self, model, inputs, *args, **kwargs):
+        if "cache_ref" in inputs:
+            # Attach after Trainer input conversion to keep K/V in BF16 and trajectories in FP32.
+            inputs = dict(inputs)
+            packed = self._prefix_loader.take(inputs.pop("cache_ref"))
+            inputs["tokenized_data"] = {**inputs["tokenized_data"], "cached_kv": packed}
+        return super().compute_loss(model, inputs, *args, **kwargs)
+
+    def close_prefix_loader(self):
+        if getattr(self, "_prefix_loader", None) is not None:
+            self._prefix_loader.close()
+            self._prefix_loader = None
+
     def create_optimizer(self) -> torch.optim.Optimizer:
         """Create the configured optimizer once."""
         if self.optimizer is not None or self.args.lr_multiplier is None:

@@ -7,16 +7,15 @@ from copy import deepcopy
 from pathlib import Path
 
 import hydra
-from hydra.utils import instantiate
-from omegaconf import DictConfig, OmegaConf
 import torch
-from transformers import set_seed
 import wandb
-
 from alpamayo2_super.common import logging
 from alpamayo2_super.common.logging import setup_logging
-from alpamayo2_sft.trainer import Alpamayo2SuperTrainer, TrainingArguments
+from hydra.utils import instantiate
+from omegaconf import DictConfig, OmegaConf
+from transformers import set_seed
 
+from alpamayo2_sft.trainer import Alpamayo2SuperTrainer, TrainingArguments
 
 setup_logging()
 logger = logging.RankedLogger(__name__, rank_zero_only=True)
@@ -75,6 +74,13 @@ def train(config: DictConfig) -> None:
         model_config=model.config,
         _convert_="partial",
     )
+    if config.get("expert_cache_dir") is not None:
+        from alpamayo2_sft.expert_kv import CacheCollator, CachedExpertDataset, check_config
+
+        check_config(config, model)
+        train_dataset = CachedExpertDataset(config, train_dataset)
+        collator = CacheCollator(collator)
+
     callbacks = [
         instantiate(callback, _convert_="partial") for callback in config.callbacks.values()
     ]
@@ -106,7 +112,10 @@ def train(config: DictConfig) -> None:
             init_wandb(config, output_dir)
 
     logger.info("Starting Alpamayo 2 Super %s SFT", model.training_stage)
-    trainer.train(resume_from_checkpoint=training_args.resume_from_checkpoint)
+    try:
+        trainer.train(resume_from_checkpoint=training_args.resume_from_checkpoint)
+    finally:
+        trainer.close_prefix_loader()
     if torch.distributed.is_initialized():
         torch.distributed.destroy_process_group()
 

@@ -220,6 +220,10 @@ arguments. This option replicates the frozen VLM on each device and requires
 more device memory. See the [Stage 2 timings, memory use and validation](benchmark/stage2/README.md)
 before selecting the configuration.
 
+For repeated training over fixed clips with a frozen Stage 1 model, the
+optional [offline KV cache](benchmark/stage2/kv-cache.md) reuses the VLM
+prefix. Generation and validation still use the online model.
+
 ## Validation Loss
 
 Validation loss supports distributed ZeRO-3 evaluation:
