@@ -68,7 +68,7 @@ if __name__ == "__main__":
     if full:
         elapsed = sum(r["seconds"] for r in full)
         print(
-            "Full updates after warmup:",
+            "Full updates after startup:",
             elapsed / len(full),
             "s/step,",
             sum(r["samples"] for r in full) / elapsed,

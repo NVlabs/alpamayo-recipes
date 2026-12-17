@@ -2,7 +2,7 @@
 
 The opt-in `sft_stage1_h20` configuration trained on 299 PAI clips in **577.48 s**
 versus **892.38 s** with `sft_stage1`. Throughput increased **1.55×**. The full
-update after warmup took 224.14 s instead of 366.66 s (1.64×).
+update after DataLoader startup took 224.14 s instead of 366.66 s (1.64×).
 
 ![Training throughput and individual update times](performance.png)
 
@@ -22,6 +22,20 @@ so small differences such as the 0.54% gain could be noise. Trimming prefix logi
 also reduced peak allocated memory by 2.63 GiB. The last two rows spend more
 memory to avoid backward recomputation. The final configuration needs 18.17 GiB
 more allocated memory per GPU than the baseline.
+
+## Per-update comparison
+
+| Update | Sample slots | Default (s) | H20 (s) | Default GPU | H20 GPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 · DataLoader startup | 128 | 394.16 | 269.26 | 89.99% | 84.98% |
+| 2 · Full batch | 128 | 366.66 | 224.14 | 95.27% | 99.03% |
+| 3 · Partial batch | 48 | 131.56 | 84.08 | 98.99% | 99.01% |
+
+The **1.55×** comparison uses elapsed time for the whole epoch, including the
+first fetch and the partial batch. The **1.64×** comparison uses step 2 alone.
+It is the only full update after startup in each run, so the sweep cannot
+estimate run-to-run variance. GPU percentages average the eight devices over
+each synchronized update. See the [individual measurements](steps.csv).
 
 ## Why these changes helped
 
