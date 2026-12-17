@@ -4,10 +4,14 @@
 """Hugging Face trainer extensions for Alpamayo 2 Super."""
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import torch
 from transformers import Trainer
 from transformers import TrainingArguments as HuggingFaceTrainingArguments
+from transformers.trainer_utils import PREFIX_CHECKPOINT_DIR, get_last_checkpoint
+
+_KV_FINGERPRINT = "expert_kv_fingerprint"
 
 
 @dataclass
@@ -22,6 +26,41 @@ class TrainingArguments(HuggingFaceTrainingArguments):
 
 class Alpamayo2SuperTrainer(Trainer):
     """Trainer extension that applies per-module learning-rate multipliers."""
+
+    def train(self, resume_from_checkpoint=None, *args, **kwargs):
+        """Check KV provenance before Trainer or DeepSpeed restores frozen VLM weights."""
+        key = getattr(self.train_dataset, "kv_fingerprint", None)
+        if key is not None:
+            # Resolve the same checkpoint Trainer will load, including its legacy alias.
+            resume_from_checkpoint = kwargs.pop("model_path", resume_from_checkpoint)
+            if resume_from_checkpoint is True:
+                resume_from_checkpoint = get_last_checkpoint(self.args.output_dir)
+                if resume_from_checkpoint is None:
+                    raise ValueError(f"No checkpoint found in {self.args.output_dir}")
+            if resume_from_checkpoint is not None and resume_from_checkpoint is not False:
+                marker = Path(resume_from_checkpoint) / _KV_FINGERPRINT
+                if not marker.is_file() or marker.read_text().strip() != key:
+                    raise ValueError(
+                        "Missing or mismatched KV fingerprint in checkpoint. "
+                        "Resume from a checkpoint saved with this cache or start a fresh run."
+                    )
+        return super().train(resume_from_checkpoint, *args, **kwargs)
+
+    def _save_checkpoint(self, model, trial):
+        """Publish the cache identity only after a complete resumable checkpoint."""
+        if self.args.should_save:
+            directory = Path(self._get_output_dir(trial=trial))
+            folder = directory / f"{PREFIX_CHECKPOINT_DIR}-{self.state.global_step}"
+            marker = folder / _KV_FINGERPRINT
+            # Reusing an output directory must not leave stale proof after an online
+            # save, a weights-only export or an interrupted overwrite.
+            marker.unlink(missing_ok=True)
+        super()._save_checkpoint(model, trial)
+        key = getattr(self.train_dataset, "kv_fingerprint", None)
+        if self.args.should_save and key is not None and not self.args.save_only_model:
+            tmp = marker.with_suffix(".tmp")
+            tmp.write_text(key)
+            tmp.replace(marker)
 
     def get_batch_samples(self, *args, **kwargs):
         batches, count = super().get_batch_samples(*args, **kwargs)

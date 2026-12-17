@@ -3,9 +3,9 @@
 Use `sft_stage2_h20_kv` to reuse a frozen Stage 1 VLM across multiple expert
 updates. The standard online H20 and default recipes remain unchanged. Scope
 is a deterministic supervised trajectory template with a fixed keyframe,
-BF16 and one training example per device. Images and future labels must not
-be randomized across epochs. Keep both the source data and the checkpoint
-immutable for the lifetime of a cache.
+native DeepSpeed BF16, ZeRO-2 and one training example per device. Keep
+images and future labels deterministic across epochs. Keep both the source
+data and the checkpoint immutable for the lifetime of a cache.
 
 For the measured cost of starting from an empty directory, see the
 [five-epoch benchmark](reuse/README.md). It includes the full build, a cold
@@ -216,6 +216,25 @@ the preprocessing code. Run only one writer job per directory. Missing
 or truncated payloads can be regenerated. A CRC failure requires rebuilding
 the affected record or using a new directory. An interrupted first build
 has no completed manifest, so it cannot be used as a full training set.
+
+### Precision and checkpoint resume
+
+Keep `model.dtype=bfloat16`, `trainer.bf16=true` and the supplied ZeRO-2
+configuration for both commands. The writer casts the full VLM to BF16,
+including its nonpersistent RoPE buffers. Turning off DeepSpeed can leave
+those buffers in FP32 even under BF16 autocast. Both paths check the
+DeepSpeed JSON before accepting a v2 fingerprint. Existing v2 caches
+from the supported configuration remain valid.
+
+Each resumable offline checkpoint records the validated cache fingerprint
+in `expert_kv_fingerprint`. To resume, repeat the training command with
+`trainer.resume_from_checkpoint=/path/to/checkpoint-N` or use
+`trainer.resume_from_checkpoint=true` to select the latest checkpoint in
+the output directory. Each rank checks the fingerprint before loading any
+checkpoint weights, including the frozen VLM. Keep the checkpoint intact.
+Missing or mismatched fingerprints stop offline resume. This includes
+older checkpoints, online runs and the benchmark's weights-only exports.
+Start a fresh offline run with a matching cache in those cases.
 
 ## Reproduce the performance comparison
 

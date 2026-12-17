@@ -76,6 +76,7 @@ def test_cache_round_trip_and_corruption(tmp_path):
     key = fingerprint(cfg, source)
     (tmp_path / "manifest.json").write_text(json.dumps({"samples": 1, "fingerprint": key}))
     data = CachedExpertDataset(cfg, source)
+    assert data.kv_fingerprint == key
     sample = data[0]
     torch.testing.assert_close(sample["tokenized_data"]["rope_deltas"], metadata["rope_deltas"])
     torch.testing.assert_close(sample["traj_data"]["ego_future_xyz"], metadata["ego_future_xyz"])
@@ -120,6 +121,50 @@ def test_cache_config_guard():
     cfg.trainer.per_device_train_batch_size = 2
     with pytest.raises(ValueError, match="one training clip"):
         check_config(cfg, model)
+
+
+@pytest.fixture
+def frozen_model():
+    return SimpleNamespace(
+        vlm=torch.nn.Linear(1, 1).requires_grad_(False),
+        training_stage="expert",
+        config=SimpleNamespace(cotrain_expert_vlm=False),
+    )
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "trainer.deepspeed=null",
+        "trainer.bf16=false",
+        "model.dtype=float32",
+        "trainer.deepspeed=configs/deepspeed/zero3.json",
+    ],
+)
+def test_cache_rejects_incompatible_precision_before_accessing_weights(override, frozen_model):
+    with initialize_config_module(version_base=None, config_module="alpamayo2_sft.configs"):
+        cfg = compose(config_name="sft_stage2_h20_kv", overrides=[override])
+    with pytest.raises(ValueError, match="DeepSpeed BF16"):
+        check_config(cfg, frozen_model)
+    with pytest.raises(ValueError, match="DeepSpeed BF16"):
+        fingerprint(cfg, None)
+
+
+def test_cache_checks_deepspeed_contents_not_just_config_name(tmp_path, frozen_model):
+    path = tmp_path / "zero2_h20.json"
+    with initialize_config_module(version_base=None, config_module="alpamayo2_sft.configs"):
+        cfg = compose(config_name="sft_stage2_h20_kv", overrides=[f"trainer.deepspeed={path}"])
+    ds = {"zero_optimization": {"stage": 2}, "bf16": {"enabled": True}}
+    path.write_text(json.dumps(ds))
+    check_config(cfg, frozen_model)
+    for mode in ("fp16", "amp", "torch_autocast"):
+        path.write_text(json.dumps({**ds, mode: {"enabled": True}}))
+        with pytest.raises(ValueError, match="DeepSpeed BF16"):
+            check_config(cfg, frozen_model)
+    ds["bf16"]["enabled"] = False
+    path.write_text(json.dumps(ds))
+    with pytest.raises(ValueError, match="DeepSpeed BF16"):
+        check_config(cfg, frozen_model)
 
 
 def test_cached_forward_creates_fresh_cache_and_preserves_gradients(monkeypatch):
@@ -231,3 +276,67 @@ def test_real_trainer_grad_accumulation_uses_cached_prefix(tmp_path):
     finally:
         trainer.close_prefix_loader()
     assert trainer._prefix_loader is None
+
+
+def test_kv_resume_checks_checkpoint_before_loading_frozen_weights(tmp_path):
+    """Use real Trainer saves and restores, with a distinct frozen weight for each VLM."""
+    from alpamayo2_sft.trainer import Alpamayo2SuperTrainer, TrainingArguments
+
+    class Samples(list):
+        pass
+
+    class Probe(torch.nn.Module):
+        def __init__(self, value):
+            super().__init__()
+            self.vlm = torch.nn.Parameter(torch.tensor(value), requires_grad=False)
+            self.expert = torch.nn.Parameter(torch.tensor(1.0))
+            self.calls = 0
+
+        def forward(self, x):
+            self.calls += 1
+            return {"loss": (self.expert * x).square().mean()}
+
+    def make_trainer(value, key, steps, **options):
+        samples = Samples([{"x": torch.ones(1)}] * 2)
+        if key is not None:
+            samples.kv_fingerprint = key
+        return Alpamayo2SuperTrainer(
+            model=Probe(value),
+            args=TrainingArguments(
+                output_dir=str(tmp_path),
+                use_cpu=True,
+                report_to="none",
+                per_device_train_batch_size=1,
+                save_steps=1,
+                max_steps=steps,
+                disable_tqdm=True,
+                **options,
+            ),
+            train_dataset=samples,
+        )
+
+    make_trainer(1.0, "cache-a", 1).train()
+    ckpt = tmp_path / "checkpoint-1"
+    marker = ckpt / "expert_kv_fingerprint"
+    assert marker.read_text() == "cache-a"
+    other = make_trainer(2.0, "cache-b", 2)
+    for resume in (str(ckpt), True):
+        with pytest.raises(ValueError, match="KV fingerprint"):
+            other.train(resume_from_checkpoint=resume)
+        assert other.model.vlm.item() == 2.0
+    with pytest.raises(ValueError, match="KV fingerprint"):
+        other.train(model_path=str(ckpt))
+
+    matching = make_trainer(1.0, "cache-a", 2)
+    matching.train(resume_from_checkpoint=True)
+    assert matching.state.global_step == 2 and matching.model.calls == 1
+    assert (tmp_path / "checkpoint-2" / marker.name).read_text() == "cache-a"
+
+    # An online checkpoint overwriting the same step cannot inherit the KV marker.
+    make_trainer(2.0, None, 1).train()
+    assert not marker.exists()
+    with pytest.raises(ValueError, match="KV fingerprint"):
+        matching.train(resume_from_checkpoint=str(ckpt))
+    make_trainer(2.0, None, 2).train(resume_from_checkpoint=str(ckpt))
+    make_trainer(1.0, "cache-a", 1, save_only_model=True).train()
+    assert not marker.exists()

@@ -17,13 +17,31 @@ from omegaconf import OmegaConf
 from safetensors.torch import load_file, save_file
 
 
+def _check_precision(cfg):
+    """The v2 writer casts the entire module, including nonpersistent RoPE buffers."""
+    path = cfg.trainer.deepspeed
+    if not path or cfg.trainer.bf16 is not True or cfg.model.dtype != "bfloat16":
+        raise ValueError("Offline KV requires a BF16 model and native DeepSpeed BF16")
+    # Resolve relative paths exactly as train_hf.training_arguments does. A BF16
+    # autocast context alone leaves the online VLM's RoPE frequencies in FP32.
+    ds = json.loads((Path(__file__).parent / path).read_text())
+    bf16 = ds.get("bf16", {}).get("enabled")
+    if (
+        ds.get("zero_optimization", {}).get("stage") != 2
+        or (bf16 is not True and bf16 != "auto")
+        or any(ds.get(key, {}).get("enabled") is True for key in ("fp16", "amp", "torch_autocast"))
+    ):
+        raise ValueError("Offline KV requires native DeepSpeed BF16 with ZeRO-2")
+
+
 def check_config(cfg, model):
     if model.training_stage != "expert" or model.config.cotrain_expert_vlm:
         raise ValueError("Offline KV requires frozen-VLM expert training")
     if any(p.requires_grad for p in model.vlm.parameters()):
         raise ValueError("Cannot cache a trainable VLM")
-    if cfg.trainer.per_device_train_batch_size != 1 or not cfg.trainer.bf16:
-        raise ValueError("Cache requires BF16 and one training clip per device")
+    _check_precision(cfg)
+    if cfg.trainer.per_device_train_batch_size != 1:
+        raise ValueError("Cache requires one training clip per device")
     if not cfg.data.train_dataset.use_default_keyframe:
         raise ValueError("Cache requires deterministic default keyframes")
     if cfg.data.train_dataset.preprocess.generation_mode:
@@ -34,6 +52,8 @@ def check_config(cfg, model):
 
 def fingerprint(cfg, dataset):
     """Identify this local model snapshot, preprocessing and ordered split."""
+    # Reserve the existing v2 identifier for its single supported precision mode.
+    _check_precision(cfg)
     files = []
     for folder in (cfg.model.pretrained_model_name_or_path, cfg.model.stage1_vlm_checkpoint_path):
         if folder is None:
@@ -98,9 +118,8 @@ class CachedExpertDataset(torch.utils.data.Dataset):
             raise ValueError("Incomplete KV cache. Finish precomputation before training.")
         manifest = json.loads(manifest_path.read_text())
         self.count = len(dataset)
-        if manifest["samples"] != self.count or manifest["fingerprint"] != fingerprint(
-            cfg, dataset
-        ):
+        self.kv_fingerprint = fingerprint(cfg, dataset)
+        if manifest["samples"] != self.count or manifest["fingerprint"] != self.kv_fingerprint:
             raise ValueError("Cache fingerprint mismatch. Rebuild for this model and data split.")
 
     def __len__(self):
