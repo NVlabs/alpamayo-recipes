@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import torch
 from alpamayo2_sft import train_hf
@@ -19,11 +20,23 @@ def io_snapshot():
     return [int(counters[key]) for key in ("rchar", "read_bytes")]
 
 
+def instrument_prefixes():
+    """Annotate only the benchmark process. Leave the normal training path unchanged."""
+    from alpamayo2_sft import expert_kv
+
+    span = torch.cuda.nvtx.range
+    expert_kv.read_prefix = span("kv/read_and_check")(expert_kv.read_prefix)
+    expert_kv.PrefixLoader.take = span("kv/take")(expert_kv.PrefixLoader.take)
+    # Keep other users of zlib in this process outside the NVTX measurement.
+    expert_kv.zlib = SimpleNamespace(crc32=span("kv/crc32")(expert_kv.zlib.crc32))
+
+
 class Meter(TrainerCallback):
     def __init__(self, trainer):
         self.trainer = trainer
         self.micro = 0
         self.trace = os.environ.get("SUPER_TRACE") == "1" and trainer.is_world_process_zero()
+        self.kv_trace = self.trace and os.environ.get("KV_TRACE") == "1"
 
     def write(self, **values):
         with self.path.open("a") as stream:
@@ -51,6 +64,8 @@ class Meter(TrainerCallback):
         torch.cuda.synchronize()
         self.io_start = io_snapshot()
         self.start = time.time()
+        if self.kv_trace:
+            instrument_prefixes()
         if self.trace:
             for name, module in (
                 ("vision", model.vlm.model.visual),
@@ -60,6 +75,30 @@ class Meter(TrainerCallback):
             ):
                 module.register_forward_pre_hook(lambda *_, label=name: self.push(label))
                 module.register_forward_hook(lambda *_: self.pop())
+
+    def on_epoch_begin(self, args, state, control, **kwargs):
+        # Only for controlled I/O comparisons. Natural reuse never enters this block.
+        mode = os.environ.get("KV_EPOCH_STATE")
+        if not mode:
+            return
+        if mode not in {"cold", "warm"} or os.environ.get("KV_WARM_FROM"):
+            raise ValueError("Choose either KV_EPOCH_STATE=cold|warm or KV_WARM_FROM")
+        torch.distributed.barrier()
+        if args.process_index == 0:
+            path = self.path.parent / f"pages-before-step-{state.global_step + 1}.json"
+            cmd = [
+                sys.executable,
+                str(Path(__file__).with_name("kv_io.py")),
+                str(self.trainer.train_dataset.root),
+            ]
+            if mode == "warm":
+                cmd = ["numactl", "--interleave=all", *cmd]
+            with path.open("w") as out:
+                subprocess.run([*cmd, mode], check=True, stdout=out)
+        torch.distributed.barrier()
+        torch.cuda.synchronize()
+        self.io_start = io_snapshot()
+        self.start = time.time()
 
     @staticmethod
     def push(label):
@@ -81,6 +120,9 @@ class Meter(TrainerCallback):
     def on_step_end(self, args, state, control, **kwargs):
         torch.cuda.synchronize()
         end = time.time()
+        if self.kv_trace and state.global_step == 2:
+            self.pop()
+            torch.cuda.cudart().cudaProfilerStop()
         counters = io_snapshot()
         self.write(
             step=state.global_step,
@@ -112,6 +154,10 @@ class BenchmarkTrainer(train_hf.Alpamayo2SuperTrainer):
         self.add_callback(self.meter)
 
     def get_batch_samples(self, *args, **kwargs):
+        if self.meter.kv_trace and self.state.global_step == 1:
+            torch.cuda.synchronize()
+            torch.cuda.cudart().cudaProfilerStart()
+            self.meter.push("kv/update")
         start = time.perf_counter()
         with torch.cuda.nvtx.range("fetch"):
             batches, count = super().get_batch_samples(*args, **kwargs)
@@ -129,12 +175,12 @@ class BenchmarkTrainer(train_hf.Alpamayo2SuperTrainer):
     def training_step(self, *args, **kwargs):
         meter = self.meter
         meter.micro += 1
-        if meter.trace and meter.micro == 3:
+        if meter.trace and not meter.kv_trace and meter.micro == 3:
             torch.cuda.synchronize()
             torch.cuda.cudart().cudaProfilerStart()
         with torch.cuda.nvtx.range(f"micro/{meter.micro}"):
             result = super().training_step(*args, **kwargs)
-        if meter.trace and meter.micro == 4:
+        if meter.trace and not meter.kv_trace and meter.micro == 4:
             torch.cuda.synchronize()
             torch.cuda.cudart().cudaProfilerStop()
         return result

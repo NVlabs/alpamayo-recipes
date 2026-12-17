@@ -7,7 +7,12 @@ BF16 and one training example per device. Images and future labels must not
 be randomized across epochs. Keep both the source data and the checkpoint
 immutable for the lifetime of a cache.
 
-## Eight-H20 training results
+For the measured cost of starting from an empty directory, see the
+[five-epoch benchmark](reuse/README.md). It includes the full build, a cold
+start, natural reuse, repeated cold/warm trials, an Nsight timeline and
+validation after 20 updates.
+
+## Three-update training results
 
 With the cache already built, training on 768 clips took **48.03 s from cold
 storage** and **35.15 s from the Linux page cache**. The [optimized online
@@ -39,10 +44,10 @@ took **568.07 s** from launch to exit, including 486.33 s of computation and
 writes. File contents totaled 1,250,068,240,863 bytes (1.137 TiB). Each clip
 occupied 1,393,610,079 bytes including the sidecar. Rebuilding for one cold
 three-update run would take 616.10 s for preparation and training combined.
-Reusing the same cache for two such runs would take 664.13 s versus 842.71 s
-online. This projection assumes unchanged training windows and excludes
-other startup, teardown and evaluation costs. When amortizing against the
-mean times for updates 2–3, the estimated crossover is about six full updates.
+That projection excludes other startup, teardown and evaluation costs.
+The separate [five-epoch run](reuse/README.md) measured a new build at
+579.50 s and included both model launches and the repeated DataLoader fills.
+Its first crossover was at the start of epoch 2 (update 5).
 
 ### File reads
 

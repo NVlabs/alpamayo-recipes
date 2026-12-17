@@ -222,7 +222,9 @@ before selecting the configuration.
 
 For repeated training over fixed clips with a frozen Stage 1 model, the
 optional [offline KV cache](benchmark/stage2/kv-cache.md) reuses the VLM
-prefix. Generation and validation still use the online model.
+prefix. Generation and validation still use the online model. See the
+[five-epoch comparison](benchmark/stage2/reuse/README.md) for the cost of building
+the cache, when it paid for itself and validation after 20 updates.
 
 ## Validation Loss
 

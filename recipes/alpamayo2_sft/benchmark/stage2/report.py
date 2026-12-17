@@ -127,6 +127,17 @@ def collect(paths, cache):
     return {"summary": summaries, "steps": updates, "trajectory": trajectories}
 
 
+def write_tables(output, tables):
+    output.mkdir(parents=True, exist_ok=False)
+    for table, rows in tables.items():
+        if rows:
+            with (output / f"{table}.csv").open("w", newline="") as stream:
+                fields = dict.fromkeys(key for row in rows for key in row)
+                writer = csv.DictWriter(stream, fieldnames=list(fields), lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(rows)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("runs", type=Path, nargs="+")
@@ -134,11 +145,4 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     tables = collect(args.runs, args.cache)
-    args.output.mkdir(parents=True, exist_ok=False)
-    for table, rows in tables.items():
-        if rows:
-            with (args.output / f"{table}.csv").open("w", newline="") as stream:
-                fields = dict.fromkeys(key for row in rows for key in row)
-                writer = csv.DictWriter(stream, fieldnames=list(fields), lineterminator="\n")
-                writer.writeheader()
-                writer.writerows(rows)
+    write_tables(args.output, tables)

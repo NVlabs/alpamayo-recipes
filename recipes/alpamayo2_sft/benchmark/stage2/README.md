@@ -7,6 +7,11 @@ on disk, the same training took **48.03 s** with a cold page cache and
 
 ![Training time and mean time per update for seven Stage 2 configurations](performance.png)
 
+With a **fresh cache**, five epochs on all 897 clips took **948.15 s** versus
+**2,544.43 s** online (2.68×), including preparation and model startup. The
+[five-epoch experiment](reuse/README.md) also reports three cold and three warm
+trials, complete-update Nsight traces and validation at update 20.
+
 ## Which configuration to use
 
 - **`sft_stage2`** keeps the default ZeRO-3 behavior and used 24.99 GiB per
@@ -14,13 +19,12 @@ on disk, the same training took **48.03 s** with a cold page cache and
 - **`sft_stage2_h20`** runs the VLM online. It improves throughput by 1.88×
   over the default including startup, at 78.85 GiB per GPU.
 - **`sft_stage2_h20_kv`** reuses deterministic inputs and a frozen checkpoint
-  across expert updates. Building all 897 prefixes took **568.07 s** and
-  required **1.25 TB**. A single three-update cold run including the build
-  would take 616.10 s, longer than the optimized online run. At the observed
-  rates for updates 2–3, the build pays for itself after about six updates.
-  See [cache preparation, storage and cold/warm I/O](kv-cache.md).
+  across expert updates. Allow **1.25 TB** for these 897 prefixes. In the
+  five-epoch run, the offline path first pulled ahead at update 5, by 3.45 s.
+  The crossover depends on storage, cache reuse and epoch length. See
+  [cache preparation, storage and cold/warm I/O](kv-cache.md).
 
-## Performance
+## Three-update performance sweep
 
 All rows used the same Stage 1 VLM, seven cameras × four frames, BF16,
 seed 42, one clip per device and 32 accumulation passes. The global batch
@@ -112,7 +116,7 @@ other kernel intervals. The nested phase windows share time and asynchronous
 work can extend beyond the launch range. The trace alone cannot attribute every
 idle interval to communication or predict end-to-end savings.
 
-## Validation and limits
+## Validation after three updates
 
 | After step 3 | Train loss | Validation loss | minADE@6 (m) |
 | --- | ---: | ---: | ---: |
