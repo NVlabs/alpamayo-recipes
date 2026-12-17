@@ -47,7 +47,7 @@ def fingerprint(cfg, dataset):
         files.extend(sorted(directory.glob("*.jinja")))
     files.append(Path(cfg.data.train_dataset.local_dir) / "clip_index.parquet")
     payload = [
-        "super-bf16-kv-v1",
+        "super-bf16-kv-v2",
         OmegaConf.to_container(cfg.model, resolve=True),
         OmegaConf.to_container(cfg.data.train_dataset, resolve=True),
         OmegaConf.to_container(cfg.data.collator, resolve=True),

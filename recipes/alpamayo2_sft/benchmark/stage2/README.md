@@ -6,6 +6,11 @@ This gives **1.88× throughput** including the initial DataLoader fill. Updates
 2 and 3 averaged 116.60 s versus 255.16 s (2.19×). Peak allocated memory grew
 from 24.99 to 78.85 GiB per GPU.
 
+For repeated expert training with a frozen VLM, see the [offline KV
+measurements](kv-cache.md). On the same 768 clips, cold reads took 48.03 s
+and warm reads took 35.15 s after a one-time 568.07 s cache build for all
+897 training clips.
+
 ![Training throughput and individual update times](performance.png)
 
 | Cumulative change | Training (s) | Clips/s | Change | Steps 2–3 mean (s) | Mean GPU | Peak allocated (GiB/GPU) |

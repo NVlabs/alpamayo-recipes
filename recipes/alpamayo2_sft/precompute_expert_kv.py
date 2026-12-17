@@ -20,11 +20,18 @@ from transformers import set_seed
 from alpamayo2_sft.expert_kv import check_config, fingerprint, sample_complete, write_sample
 
 
+def prepare_model(model, device):
+    """Match DeepSpeed's native BF16 cast, including nonpersistent RoPE buffers."""
+    return model.bfloat16().to(device).eval()
+
+
 @torch.no_grad()
 def encode(model, batch):
     """Use the same fused tokens, VLM entrypoint and crop as online expert SFT."""
     traj = batch["traj_data"]
-    with torch.autocast(batch["tokenized_data"]["input_ids"].device.type, dtype=torch.bfloat16):
+    device_type = batch["tokenized_data"]["input_ids"].device.type
+    # ZeRO-2 uses native BF16 on CUDA. The standalone CPU check uses BF16 autocast.
+    with torch.autocast(device_type, dtype=torch.bfloat16, enabled=device_type == "cpu"):
         out, mask = model.frozen_vlm_prefix(batch["tokenized_data"], traj)
     layers = out.past_key_values.layers
     packed = torch.stack([t for layer in layers for t in (layer.keys, layer.values)])
@@ -46,7 +53,7 @@ def main(cfg):
     device = torch.device("cuda", int(os.environ["LOCAL_RANK"]))
     torch.cuda.set_device(device)
     set_seed(cfg.seed)
-    model = instantiate(cfg.model, _convert_="partial").to(device).eval()
+    model = prepare_model(instantiate(cfg.model, _convert_="partial"), device)
     check_config(cfg, model)
     train = instantiate(cfg.data.train_dataset, model_config=model.config, _convert_="partial")
     collate = instantiate(cfg.data.collator, model_config=model.config, _convert_="partial")

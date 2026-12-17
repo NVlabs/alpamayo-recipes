@@ -1,0 +1,86 @@
+--- a/benchmark/train.py
++++ b/benchmark/train.py
+@@ -4,6 +4,8 @@
+ import hashlib
+ import json
+ import os
++import subprocess
++import sys
+ import time
+ from pathlib import Path
+
+@@ -12,6 +14,11 @@
+ from transformers import TrainerCallback
+
+
++def io_snapshot():
++    counters = dict(line.split(": ") for line in Path("/proc/self/io").read_text().splitlines())
++    return [int(counters[key]) for key in ("rchar", "read_bytes")]
++
++
+ class Meter(TrainerCallback):
+     def __init__(self, trainer):
+         self.trainer = trainer
+@@ -24,8 +31,25 @@
+
+     def on_train_begin(self, args, state, control, model, **kwargs):
+         self.path = Path(args.output_dir) / f"rank{args.process_index}.jsonl"
++        if args.process_index == 0 and os.environ.get("KV_WARM_FROM"):
++            with (self.path.parent / "warm-state.json").open("w") as output:
++                subprocess.run(
++                    [
++                        "numactl",
++                        "--interleave=all",
++                        sys.executable,
++                        os.environ["KV_IO"],
++                        os.environ["KV_DIR"],
++                        "warm",
++                        "--subset",
++                        os.environ["KV_WARM_FROM"],
++                    ],
++                    check=True,
++                    stdout=output,
++                )
+         torch.distributed.barrier()
+         torch.cuda.synchronize()
++        self.io_start = io_snapshot()
+         self.start = time.time()
+         if self.trace:
+             for name, module in (
+@@ -51,16 +75,20 @@
+             fetch_s=self.trainer.fetch_s,
+             batch=self.trainer.batch_size,
+             length=self.trainer.length,
++            kv_indices=self.trainer.kv_indices,
+         )
+
+     def on_step_end(self, args, state, control, **kwargs):
+         torch.cuda.synchronize()
+         end = time.time()
++        counters = io_snapshot()
+         self.write(
+             step=state.global_step,
+             start=self.start,
+             end=end,
+             seconds=end - self.start,
++            read_chars=counters[0] - self.io_start[0],
++            read_bytes=counters[1] - self.io_start[1],
+             peak_gib=torch.cuda.max_memory_allocated() / 2**30,
+         )
+         # The default keyframe is fixed. Audit ego poses without recording clip IDs.
+@@ -69,6 +97,7 @@
+             step=state.global_step,
+             poses=[hashlib.sha256(row.tobytes()).hexdigest() for row in poses],
+         )
++        self.io_start = counters
+         self.start = end
+
+     def on_log(self, args, state, control, logs, **kwargs):
+@@ -88,6 +117,7 @@
+             batches, count = super().get_batch_samples(*args, **kwargs)
+         self.fetch_s = time.perf_counter() - start
+         self.batch_size = sum(b["labels_mask"].size(0) for b in batches)
++        self.kv_indices = [int(Path(b["cache_ref"][0]).stem) for b in batches if "cache_ref" in b]
+         self.poses = [b["traj_data"]["ego_future_xyz"] for b in batches]
+         self.length = batches[0]["labels_mask"].size(1)
+         return batches, count

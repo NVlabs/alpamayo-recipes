@@ -18,8 +18,22 @@ from alpamayo2_sft.expert_kv import (
     write_sample,
 )
 from alpamayo2_sft.models import TrainableAlpamayo2Super
+from alpamayo2_sft.precompute_expert_kv import prepare_model
 from hydra import compose, initialize_config_module
 from safetensors.torch import load_file
+
+
+def test_writer_matches_deepspeed_bf16_buffers():
+    # Pretrained weights can already be BF16 while RoPE buffers are still FP32.
+    model = torch.nn.Linear(2, 2, dtype=torch.bfloat16)
+    inv_freq = torch.tensor([1.0, 0.1234567], dtype=torch.float32)
+    model.register_buffer("inv_freq", inv_freq.clone(), persistent=False)
+    model.register_buffer("positions", torch.arange(2), persistent=False)
+    prepared = prepare_model(model, torch.device("cpu"))
+    assert not prepared.training
+    assert prepared.inv_freq.dtype == torch.bfloat16
+    assert torch.equal(prepared.inv_freq, inv_freq.bfloat16())
+    assert prepared.positions.dtype == torch.long
 
 
 def test_cache_round_trip_and_corruption(tmp_path):
