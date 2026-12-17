@@ -131,9 +131,8 @@ cast, all 5,574,230,016 values matched the online forward exactly. Version
 2 of the fingerprint rejects the original cache. All reported performance
 and distributed quality results use a fresh version 2 build.
 
-[Per-update times and pose digests](kv-steps.csv) ·
+[Per-update times and pose digests](steps.csv) ·
 [Full-precision metrics, I/O counters and generation shards](kv-results.json)
-
 
 ## What is stored
 
@@ -216,30 +215,29 @@ has no completed manifest, so it cannot be used as a full training set.
 ## Reproduce the performance comparison
 
 Use the [Stage 2 environment and benchmark runner](README.md#reproduction).
-The same pinned runner is used for all three paths. In a clean recipe
-checkout, fetch the runner as described there, then apply the local instrumentation
-once. It records Linux process I/O counters and the ordered cache indices.
-The warm run needs `numactl` and enough free or reclaimable host RAM for
-the working set and model. This node had 2 TiB of RAM. Use a private
-cache and a new results directory. Run the writer above first.
+The included runner records Linux process I/O counters and the ordered
+cache indices. The warm run needs `numactl` and enough reclaimable host RAM
+for the working set and model. This node had 2 TiB of RAM. Run the writer
+above first. If you have already run the online comparison, keep the same
+`ROOT` and reuse its `prefetch` run, including the trajectory evaluation.
+Otherwise start with a new directory and run the online reference below.
 
 ```bash
-patch -p1 < benchmark/stage2/kv-meter.patch
 export KV_DIR  # Use the same absolute path as the writer.
-export ROOT=/absolute/path/to/new-results
-mkdir -m 700 "$ROOT"
-export STEPS=3 SAVE=1 VALIDATE=1
-export KV_IO="$PWD/benchmark/stage2/kv_io.py"
+: "${ROOT:?Set ROOT to a new directory or the online comparison directory}"
+mkdir -p -m 700 "$ROOT"
+export STEPS=3
+KV_IO="$PWD/benchmark/stage2/kv_io.py"
 common=(data.train_dataset.chunk_ids=0-9 "model.stage1_vlm_checkpoint_path=$STAGE1_CKPT")
-OUT="$ROOT/online" bash benchmark/run.sh sft_stage2_h20 "${common[@]}"
+if [[ ! -d "$ROOT/prefetch" ]]; then
+    OUT="$ROOT/prefetch" VALIDATE=1 SAVE=1 bash benchmark/stage2/run.sh \
+        sft_stage2_h20 "${common[@]}"
+fi
 python "$KV_IO" "$KV_DIR" cold > "$ROOT/cold-state.json"
-OUT="$ROOT/cold" bash benchmark/run.sh sft_stage2_h20_kv \
+OUT="$ROOT/cold" VALIDATE=1 SAVE=1 bash benchmark/stage2/run.sh sft_stage2_h20_kv \
     "${common[@]}" "expert_cache_dir=$KV_DIR"
-KV_WARM_FROM="$ROOT/cold" OUT="$ROOT/warm" bash benchmark/run.sh sft_stage2_h20_kv \
-    "${common[@]}" "expert_cache_dir=$KV_DIR"
-for run in online cold warm; do
-    python benchmark/summary.py "$ROOT/$run"
-done
+KV_WARM_FROM="$ROOT/cold" OUT="$ROOT/warm" VALIDATE=1 SAVE=1 \
+    bash benchmark/stage2/run.sh sft_stage2_h20_kv "${common[@]}" "expert_cache_dir=$KV_DIR"
 
 for readers in 1 3; do
     for mode in cold warm; do
@@ -258,14 +256,16 @@ safetensors checks exact equality. The comparison prints pairwise differences
 by argument index and exits with status 1 when any tensor differs.
 
 ```bash
-for run in online cold warm; do
+for run in prefetch cold warm; do
+    if [[ $run == prefetch && -d "$ROOT/prefetch/trajectory" ]]; then continue; fi
     python benchmark/stage2/minade.py --checkpoint "$ROOT/$run/checkpoint-3" \
         --release "$MODEL_ID" --data "$PAI_DIR" --output "$ROOT/$run/trajectory"
 done
+python benchmark/stage2/report.py "$ROOT"/{prefetch,cold,warm} \
+    --cache "$KV_DIR" --output "$ROOT/kv-report"
 CUDA_VISIBLE_DEVICES="" python benchmark/stage2/compare_kv.py \
-    "$ROOT/online/checkpoint-3" "$ROOT/cold/checkpoint-3" "$ROOT/warm/checkpoint-3"
+    "$ROOT/prefetch/checkpoint-3" "$ROOT/cold/checkpoint-3" "$ROOT/warm/checkpoint-3"
 ```
-
 
 ## Run the CPU check
 

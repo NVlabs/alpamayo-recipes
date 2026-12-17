@@ -26,24 +26,5 @@
     "online_minade6": 0.5326876640319824,
     "cached_minade6": 0.5326876640319824,
     "identical_trajectories": true
-  },
-  "partial_cache": {
-    "source": "H20 BF16 precomputation before pause",
-    "verified": 169,
-    "sample_bytes": 1393610079,
-    "total_bytes": 235520103351,
-    "shape": [
-      64,
-      2,
-      1,
-      8,
-      5316,
-      128
-    ],
-    "clips": 897,
-    "complete": 169,
-    "remaining": 728,
-    "fingerprint_ok": true,
-    "trajectory_and_mask_matches": 3
   }
 }

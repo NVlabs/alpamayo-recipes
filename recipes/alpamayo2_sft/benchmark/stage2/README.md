@@ -1,31 +1,56 @@
 # Super Stage 2 on eight H20-3e GPUs
 
-The opt-in `sft_stage2_h20` configuration trained on 768 PAI clips in **421.35 s**.
-The default `sft_stage2` configuration took **791.41 s** for the same updates.
-This gives **1.88× throughput** including the initial DataLoader fill. Updates
-2 and 3 averaged 116.60 s versus 255.16 s (2.19×). Peak allocated memory grew
-from 24.99 to 78.85 GiB per GPU.
+The default recipe took **791.41 s** for three expert updates. The opt-in
+online H20 recipe took **421.35 s**. With the frozen VLM prefixes already
+on disk, the same training took **48.03 s** with a cold page cache and
+**35.15 s** with a warm page cache.
 
-For repeated expert training with a frozen VLM, see the [offline KV
-measurements](kv-cache.md). On the same 768 clips, cold reads took 48.03 s
-and warm reads took 35.15 s after a one-time 568.07 s cache build for all
-897 training clips.
+![Training time and mean time per update for seven Stage 2 configurations](performance.png)
 
-![Training throughput and individual update times](performance.png)
+## Which configuration to use
 
-| Cumulative change | Training (s) | Clips/s | Change | Steps 2–3 mean (s) | Mean GPU | Peak allocated (GiB/GPU) |
+- **`sft_stage2`** keeps the default ZeRO-3 behavior and used 24.99 GiB per
+  GPU. Use it when the full frozen backbone does not fit on every GPU.
+- **`sft_stage2_h20`** runs the VLM online. It improves throughput by 1.88×
+  over the default including startup, at 78.85 GiB per GPU.
+- **`sft_stage2_h20_kv`** reuses deterministic inputs and a frozen checkpoint
+  across expert updates. Building all 897 prefixes took **568.07 s** and
+  required **1.25 TB**. A single three-update cold run including the build
+  would take 616.10 s, longer than the optimized online run. At the observed
+  rates for updates 2–3, the build pays for itself after about six updates.
+  See [cache preparation, storage and cold/warm I/O](kv-cache.md).
+
+## Performance
+
+All rows used the same Stage 1 VLM, seven cameras × four frames, BF16,
+seed 42, one clip per device and 32 accumulation passes. The global batch
+was 256. Across all seven runs, the 768 distinct future-trajectory hashes
+matched in order on each rank. Training used PAI chunks 0–8. Timings exclude
+model loading, offline cache creation, deliberate page warming, validation
+and checkpoint export. They include the first DataLoader fill.
+
+| Configuration | All 3 updates (s) | Speedup vs default | Clips/s | Mean GPU | Steps 2–3 (s/update) | Peak GiB/GPU |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Default | 791.41 | 0.9704 | — | 255.16 | 77.86% | 24.99 |
-| Dynamic padding | 624.92 | 1.2290 | +26.64% | 200.15 | 71.27% | 24.30 |
-| Skip frozen VLM vocabulary projection | 622.80 | 1.2331 | +0.34% | 199.31 | 71.68% | 22.72 |
-| ZeRO-2 | 511.39 | 1.5018 | +21.79% | 163.46 | 68.30% | 78.85 |
-| Nine prefetched batches per worker | 421.35 | 1.8227 | +21.37% | 116.60 | 81.15% | 78.85 |
+| Default | 791.41 | 1.00× | 0.970 | 77.86% | 255.16 | 24.99 |
+| Dynamic padding | 624.92 | 1.27× | 1.229 | 71.27% | 200.15 | 24.30 |
+| Skip frozen VLM vocabulary projection | 622.80 | 1.27× | 1.233 | 71.68% | 199.31 | 22.72 |
+| ZeRO-2 | 511.39 | 1.55× | 1.502 | 68.30% | 163.46 | 78.85 |
+| Prefetch nine batches per worker | 421.35 | 1.88× | 1.823 | 81.15% | 116.60 | 78.85 |
+| Offline KV, cold | 48.03 | 16.48× | 15.990 | 63.54% | 15.04 | 78.55 |
+| Offline KV, warm | 35.15 | 22.51× | 21.848 | 69.77% | 10.55 | 78.55 |
 
-Change is throughput relative to the preceding row. All five runs used the same
-frozen Stage 1 VLM, seven cameras × four frames, BF16, seed 42, one clip per
-device and 32 accumulation passes for a global batch of 256. The trainer drew
-three full updates from chunks 0–8. The per-update multisets of future trajectory
-hashes matched across runs, with 768 distinct trajectories in total.
+The first five rows are cumulative. Dynamic padding, skipping the vocabulary
+projection, switching to ZeRO-2 and increasing prefetch improved throughput
+by 26.64%, 0.34%, 21.79% and 21.37% respectively versus the preceding row.
+The last two rows use the same offline configuration under different page
+cache conditions. Relative to **optimized online**, they improved throughput
+by **8.77×** and **11.99×** over three updates, or **7.75×** and **11.05×**
+on updates 2–3. Each configuration ran once.
+
+The eight-process replay with three readers per rank measured 25.85 GB/s
+cold and 61.62 GB/s warm. Training consumed 23.73 and 33.81 GB/s respectively
+on updates 2–3. The cold run approached the measured storage rate. Full
+measurements and limits are in the [I/O report](kv-cache.md#file-reads).
 
 ## Where the time went
 
@@ -54,7 +79,7 @@ requires more host memory. The maximum fetch times across ranks for updates
 still took 69.17 s. GPU utilization across updates 2 and 3 increased from
 79.97% in the default run to 97.57% with the full configuration.
 
-## Rank-0 GPU timeline
+## Rank-0 GPU timeline for the online configurations
 
 | Two profiled microbatches | Default | Optimized |
 | --- | ---: | ---: |
@@ -89,24 +114,27 @@ idle interval to communication or predict end-to-end savings.
 
 ## Validation and limits
 
-| After step 3 | Trainer train_loss | Chunk 99 eval_loss | Chunk 99 minADE@6 (m) |
+| After step 3 | Train loss | Validation loss | minADE@6 (m) |
 | --- | ---: | ---: | ---: |
-| Default | 0.508419 | 0.475802 | 0.809088 |
-| Optimized | 0.508435 | 0.475626 | 0.809010 |
+| Default | 0.508419444 | 0.475801885 | 0.809088367 |
+| Optimized online | 0.508435468 | 0.475626111 | 0.809010371 |
+| Offline KV, cold | 0.508438766 | 0.475641757 | 0.809066265 |
+| Offline KV, warm | 0.508431117 | 0.475656420 | 0.808977292 |
 
-Loss evaluation used the supervised trajectory template on the 100 held-out
-clips in chunk 99. We also reloaded each exported checkpoint and used the
-standard generation template and sampler on all 100 clips. Each clip had six
-candidate trajectories generated in groups of two. The two runs used identical
-ordered clip lists, shards and sampling seeds. The absolute difference in
-minADE was 0.000078 m.
+Each of these four configurations was evaluated on all 100 clips in
+held-out chunk 99. Loss used the supervised trajectory template. Generation
+reloaded the exported models, used the online VLM, and drew six candidates
+per clip in three pairs. Ordered dataset digests, shard assignments and
+seeds matched. Each overall minADE is a clip-count-weighted mean. Intermediate
+online ablations were timed without validation.
 
-The frozen VLM tensors in both exports were bitwise identical to the Stage 1
-input. The maximum absolute difference between the two exported expert weights
-was 4.77 × 10⁻⁷. We ran each training configuration once. The three updates
-fall inside the default 4,000-step warmup, with a maximum logged learning rate
-of 2 × 10⁻⁷. This comparison checks early numerical behavior. Longer runs and
-multiple seeds are needed to assess convergence or a change in driving quality.
+Both KV runs were within 0.000031 in validation loss and 0.000056 m in
+mean minADE@6 of optimized online. These are small numerical differences.
+The frozen VLM weights matched bit for bit, while the maximum absolute
+difference in expert weights versus optimized online was 4.77 × 10⁻⁷.
+All three updates fell inside the 4,000-step learning-rate warmup. The
+largest logged learning rate was 2 × 10⁻⁷. Longer runs and multiple seeds
+would be needed to assess convergence or changes in driving quality.
 
 [Run metrics](summary.csv) · [Step metrics and sample hashes](steps.csv) ·
 [Nsight windows](timeline.csv) · [Generation results by shard](trajectory.csv)
@@ -129,31 +157,22 @@ active. Export `STAGE1_CKPT`, `MODEL_ID` (local release directory) and `PAI_DIR`
 (local data with chunks 0–8 and 99). Use an empty results directory with space
 for two model exports of about 67 GiB each.
 
-The training configuration can be used independently. For instrumentation,
-use the [shared benchmark runner](https://github.com/chenrui17/alpamayo-recipes-public/tree/cbfe697790b82919733b76f7f7f333ef1269d1b4/recipes/alpamayo2_sft/benchmark).
-If it is absent from your checkout, extract those four scripts first.
+The runner, report generator and Nsight analyzer are included here.
+Run the five online configurations in a fresh directory.
 
 ```bash
-if [[ ! -f benchmark/run.sh ]]; then
-    rev=cbfe697790b82919733b76f7f7f333ef1269d1b4
-    git fetch https://github.com/chenrui17/alpamayo-recipes-public.git "$rev"
-    git archive "$rev" benchmark/{train.py,summary.py,timeline.py,run.sh} | tar -x
-fi
 export ROOT=/absolute/path/to/new-results
 mkdir -p "$ROOT"
 export STEPS=3
 args=(data.train_dataset.chunk_ids=0-9 model.stage1_vlm_checkpoint_path="$STAGE1_CKPT")
-OUT="$ROOT/base" VALIDATE=1 SAVE=1 bash benchmark/run.sh sft_stage2 "${args[@]}"
+OUT="$ROOT/base" VALIDATE=1 SAVE=1 bash benchmark/stage2/run.sh sft_stage2 "${args[@]}"
 tweaks=(data.collator.pad_to_fixed_length=false)
-OUT="$ROOT/pad" bash benchmark/run.sh sft_stage2 "${args[@]}" "${tweaks[@]}"
+OUT="$ROOT/pad" bash benchmark/stage2/run.sh sft_stage2 "${args[@]}" "${tweaks[@]}"
 tweaks+=(+data.collator.expert_skip_vlm_lm_head=true)
-OUT="$ROOT/skip" bash benchmark/run.sh sft_stage2 "${args[@]}" "${tweaks[@]}"
-OUT="$ROOT/zero2" bash benchmark/run.sh sft_stage2 "${args[@]}" "${tweaks[@]}" \
+OUT="$ROOT/skip" bash benchmark/stage2/run.sh sft_stage2 "${args[@]}" "${tweaks[@]}"
+OUT="$ROOT/zero2" bash benchmark/stage2/run.sh sft_stage2 "${args[@]}" "${tweaks[@]}" \
     trainer.deepspeed=configs/deepspeed/zero2_h20.json
-OUT="$ROOT/prefetch" VALIDATE=1 SAVE=1 bash benchmark/run.sh sft_stage2_h20 "${args[@]}"
-for run in base pad skip zero2 prefetch; do
-    python benchmark/summary.py "$ROOT/$run"
-done
+OUT="$ROOT/prefetch" VALIDATE=1 SAVE=1 bash benchmark/stage2/run.sh sft_stage2_h20 "${args[@]}"
 ```
 
 The runner measures synchronized training windows including DataLoader startup,
@@ -168,8 +187,8 @@ gradient accumulation to four passes and captures passes 3 and 4 on rank 0.
 
 ```bash
 for config in sft_stage2 sft_stage2_h20; do
-    export OUT="$ROOT/trace-$config"
-    SUPER_TRACE=1 STEPS=1 bash benchmark/run.sh "$config" "${args[@]}" \
+    OUT="$ROOT/trace-$config"
+    OUT="$OUT" SUPER_TRACE=1 STEPS=1 bash benchmark/stage2/run.sh "$config" "${args[@]}" \
         trainer.gradient_accumulation_steps=4
     nsys export --type=sqlite --output="$OUT/trace.sqlite" "$OUT/trace.nsys-rep"
     python benchmark/timeline.py "$OUT/trace.sqlite" > "$OUT/timeline.json"
@@ -189,4 +208,22 @@ for run in base prefetch; do
     python benchmark/stage2/minade.py --checkpoint "$ROOT/$run/checkpoint-3" \
         --release "$MODEL_ID" --data "$PAI_DIR" --output "$ROOT/$run/trajectory"
 done
+```
+
+Generate the online CSVs after evaluation, using the sampler's timezone.
+The report checks sample order across ranks and validates shard assignments
+and the ordered split digest before pooling the shard means.
+
+```bash
+python benchmark/stage2/report.py "$ROOT"/{base,pad,skip,zero2,prefetch} \
+    --output "$ROOT/online-report"
+```
+
+For the [offline comparison](kv-cache.md#reproduce-the-performance-comparison)
+reuse this run's `prefetch` checkpoint, generate both cached runs under the same
+`ROOT`, then combine all seven measurements.
+
+```bash
+python benchmark/stage2/report.py "$ROOT"/{base,pad,skip,zero2,prefetch,cold,warm} \
+    --cache "$KV_DIR" --output "$ROOT/combined-report"
 ```
