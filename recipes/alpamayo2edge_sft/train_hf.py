@@ -39,6 +39,21 @@ def train(config: DictConfig) -> None:
     set_seed(config.seed)
     training_args = training_arguments(config)
     model = instantiate(config.model, _convert_="partial")
+    preprocessing = config.get("joint_preprocessing", {})
+    if preprocessing.get("grouped_vision_sdpa", False):
+        from alpamayo2edge_sft.models.vision_grouped_sdpa import enable_grouped_sdpa
+
+        enabled = enable_grouped_sdpa(model.vlm.model.visual.encoder)
+        logger.info("Grouped vision SDPA enabled=%s", enabled)
+    if preprocessing.get("cache_mrope", False):
+        from alpamayo2edge_sft.models.joint_preprocessing import RopeLayoutCache
+
+        model._rope_layout_cache = RopeLayoutCache()
+    if preprocessing.get("fast_trajectory", False) and model.training_stage == "joint":
+        from alpamayo2edge_sft.models.joint_preprocessing import can_share_trajectory_fit
+
+        model._share_trajectory_fit = can_share_trajectory_fit(model)
+        logger.info("Joint trajectory target reuse enabled=%s", model._share_trajectory_fit)
     train_dataset = instantiate(
         config.data.train_dataset,
         _partial_=True,

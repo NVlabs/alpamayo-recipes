@@ -37,6 +37,14 @@ class TrainingArguments(HuggingFaceTrainingArguments):
         default=False,
         metadata={"help": "Seed fresh expert flow draws with seed + data-parallel rank."},
     )
+    cross_epoch_prefetch_batches: int = field(
+        default=0,
+        metadata={"help": "Buffer this many final CPU microbatches while starting the next PAI epoch. Zero disables it."},
+    )
+    async_epoch_handoff: bool = field(
+        default=False,
+        metadata={"help": "Recycle and start PAI workers off the training thread during cross-epoch prefetch."},
+    )
     gradient_norm_algorithm: str = field(
         default="auto",
         metadata={"help": "Joint norm arithmetic: auto matches FSDP FP32 on supported GPU DP backends; fsdp_fp32 requires it; engine retains backend arithmetic."},
@@ -45,6 +53,10 @@ class TrainingArguments(HuggingFaceTrainingArguments):
     gradient_norm_policy: dict | None = field(default=None, init=False)
 
     def __post_init__(self):
+        if self.cross_epoch_prefetch_batches < 0:
+            raise ValueError("cross_epoch_prefetch_batches must be nonnegative")
+        if self.async_epoch_handoff and not self.cross_epoch_prefetch_batches:
+            raise ValueError("async_epoch_handoff requires cross_epoch_prefetch_batches > 0")
         validate_norm_algorithm(self.gradient_norm_algorithm)
         super().__post_init__()
 
@@ -88,6 +100,14 @@ class Alpamayo2EdgeTrainer(Trainer):
         super().__init__(*args, **kwargs)
         self.add_callback(IndependentDPRNGCallback)
         self.add_callback(DatasetEpochCallback(self.train_dataset))
+
+    def get_train_dataloader(self):
+        loader = super().get_train_dataloader()
+        if self.args.cross_epoch_prefetch_batches:
+            from .epoch_prefetch import enable_epoch_prefetch
+
+            enable_epoch_prefetch(loader, self.args, self.train_dataset)
+        return loader
 
     def training_step(self, model, inputs, num_items_in_batch=None):
         # HF has constructed/wrapped and restored the actual engine by this

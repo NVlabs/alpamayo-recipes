@@ -175,6 +175,100 @@ def _fixed_output(model, batch):
     return output.loss, predictions
 
 
+def test_joint_preprocessing_matches_release_forward_and_backward(tmp_path, monkeypatch):
+    from alpamayo2edge_sft.models.joint_preprocessing import (
+        RopeLayoutCache,
+        can_share_trajectory_fit,
+        dense_trajectory_targets,
+    )
+
+    model = _tiny_release_model(tmp_path / "tokenizer", "joint").train()
+    batch = _batch()
+    ids = batch["tokenized_data"]["input_ids"]
+    traj = batch["traj_data"]
+    original_keys = set(model.state_dict())
+    assert can_share_trajectory_fit(model)
+    assert dense_trajectory_targets(model, ids, [traj]) is None
+    partial = ids.clone()
+    partial[0, 70] = 1
+    assert dense_trajectory_targets(model, partial, traj) is None
+    fused, actions = dense_trajectory_targets(model, ids, traj)
+    assert torch.equal(fused, model._fuse_training_trajectories(ids, traj))
+    assert torch.equal(actions, model._expert_training_action(traj, None))
+
+    def step():
+        model.zero_grad(set_to_none=True)
+        torch.manual_seed(291)
+        output = model(**batch)
+        output.loss.backward()
+        gradients = [p.grad.clone() for p in model.parameters() if p.grad is not None]
+        return [output.loss.detach(), output.logits.detach(), *gradients]
+
+    reference = step()
+    model._rope_layout_cache = RopeLayoutCache()
+    model._share_trajectory_fit = True
+    calls = []
+    original = model.expert.action_space.traj_to_action
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(model.expert.action_space, "traj_to_action", counted)
+    for _ in range(2):
+        for expected, actual in zip(reference, step(), strict=True):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+    assert len(calls) == 2
+    assert set(model.state_dict()) == original_keys
+    model.expert.action_space.accel_mean.add_(1)
+    assert not can_share_trajectory_fit(model)
+
+
+def test_rope_cache_uses_layout_content_and_protects_cached_results(tmp_path, monkeypatch):
+    from alpamayo2edge_sft.models.joint_preprocessing import RopeLayoutCache
+
+    model = _tiny_release_model(tmp_path / "tokenizer", "joint").train()
+    vlm = model.vlm.model
+    cache = RopeLayoutCache()
+    batch = _batch()["tokenized_data"]
+    ids = batch["input_ids"]
+    inputs = {
+        "input_ids": ids,
+        "mm_token_type_ids": ids.eq(10).long(),
+        "attention_mask": batch["attention_mask"].bool(),
+        "image_grid_thw": batch["image_grid_thw"],
+    }
+    original = vlm.get_rope_index
+    calls = []
+
+    def counted(**kwargs):
+        calls.append(1)
+        return original(**kwargs)
+
+    monkeypatch.setattr(vlm, "get_rope_index", counted)
+
+    def check(expected_calls):
+        actual = cache(vlm, **inputs)
+        assert len(calls) == expected_calls
+        for value, reference in zip(actual, original(**inputs), strict=True):
+            assert torch.equal(value, reference)
+            value.fill_(-99)
+
+    check(1)
+    ids[0, -1] = 15
+    check(1)
+    check(1)
+    inputs["image_grid_thw"][0] = torch.tensor([1, 2, 8])
+    check(2)
+    inputs["attention_mask"][0, 0] = True
+    check(3)
+    inputs["mm_token_type_ids"] = inputs["mm_token_type_ids"].roll(1, dims=1)
+    check(4)
+    inputs["video_grid_thw"] = torch.empty((0, 3), dtype=torch.long)
+    check(5)
+    check(6)
+
+
 @pytest.mark.parametrize("stage", ["vlm", "expert", "joint"])
 def test_real_release_training_and_strict_checkpoint_roundtrip(tmp_path, stage):
     from alpamayo2edge_sft.models import TrainableAlpamayo2Edge
