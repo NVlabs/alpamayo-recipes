@@ -11,7 +11,7 @@ inference package loads.
 
 The inference repository is
 [NVlabs/alpamayo2-edge-robotics](https://github.com/NVlabs/alpamayo2-edge-robotics). This
-recipe is pinned to its commit `adf1ead9a2a80f2826e00979bf51830a35ddf878`, in `pyproject.toml` and
+recipe is pinned to its commit `43ad0a2734b3ffdf848ef3bb41ceb26019d3aaf8`, in `pyproject.toml` and
 `uv.lock`: a file or folder of the inference repository that this page names is the one of
 that commit.
 
@@ -366,7 +366,7 @@ pinned to, as its folder `data/g1/dataset`:
 
 ```bash
 git clone https://github.com/NVlabs/alpamayo2-edge-robotics.git "$WORK_DIR/alpamayo2-edge-robotics"
-git -C "$WORK_DIR/alpamayo2-edge-robotics" checkout adf1ead9a2a80f2826e00979bf51830a35ddf878
+git -C "$WORK_DIR/alpamayo2-edge-robotics" checkout 43ad0a2734b3ffdf848ef3bb41ceb26019d3aaf8
 ```
 
 The rendered dataset is then prepared with the command of
