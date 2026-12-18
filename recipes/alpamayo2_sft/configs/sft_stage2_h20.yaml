@@ -1,0 +1,16 @@
+defaults:
+  - sft_stage2
+  - _self_
+
+# Single node with eight H20-3e GPUs. The frozen backbone fits on each device.
+data:
+  collator:
+    pad_to_fixed_length: false
+    expert_skip_vlm_lm_head: true
+
+trainer:
+  deepspeed: configs/deepspeed/zero2_h20.json
+  dataloader_prefetch_factor: 9
+
+paths:
+  output_dir: ./outputs/stage2_h20

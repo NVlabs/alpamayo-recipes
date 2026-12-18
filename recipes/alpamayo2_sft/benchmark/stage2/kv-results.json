@@ -1,0 +1,320 @@
+{
+  "training": {
+    "online": {
+      "full": {
+        "seconds": 421.35278391838074,
+        "mean_step_s": 140.45092797279358,
+        "samples": 768,
+        "samples_s": 1.822700666310935,
+        "gpu_pct": 81.14568729986075,
+        "peak_gib": 78.84669923782349
+      },
+      "steady": {
+        "seconds": 233.1911334991455,
+        "mean_step_s": 116.59556674957275,
+        "samples": 512,
+        "samples_s": 2.1956237885943297,
+        "gpu_pct": 97.56538818084312,
+        "peak_gib": 78.84669923782349
+      },
+      "train_loss": 0.5084354678789774,
+      "eval_loss": 0.4756261110305786,
+      "minADE6_m": 0.8090103706903755,
+      "validation_clips": 100
+    },
+    "cold": {
+      "full": {
+        "seconds": 48.02951121330261,
+        "mean_step_s": 16.009837071100872,
+        "samples": 768,
+        "samples_s": 15.990168973180992,
+        "gpu_pct": 63.53718313708695,
+        "peak_gib": 78.55415868759155,
+        "kv_bytes": 1070292540672,
+        "read_chars": 1070254222365,
+        "read_bytes": 1070258323456,
+        "kv_GBps": 22.284060645938112,
+        "physical_GBps": 22.283348225279738,
+        "speedup": 8.772789338769696
+      },
+      "steady": {
+        "seconds": 30.070135831832886,
+        "mean_step_s": 15.035067915916443,
+        "samples": 512,
+        "samples_s": 17.026860233134894,
+        "gpu_pct": 64.54651154916343,
+        "peak_gib": 78.55415868759155,
+        "kv_bytes": 713528360448,
+        "read_chars": 713502126597,
+        "read_bytes": 713504223232,
+        "kv_GBps": 23.728804034621074,
+        "physical_GBps": 23.728001337349106,
+        "speedup": 7.75490788612549
+      },
+      "train_loss": 0.508438766002655,
+      "eval_loss": 0.47564175724983215,
+      "minADE6_m": 0.8090662649273872,
+      "validation_clips": 100,
+      "max_abs_shard_delta_m": 0.0010339278154648524
+    },
+    "warm": {
+      "full": {
+        "seconds": 35.152634143829346,
+        "mean_step_s": 11.717544714609781,
+        "samples": 768,
+        "samples_s": 21.847580379259114,
+        "gpu_pct": 69.7663280049532,
+        "peak_gib": 78.55415868759155,
+        "kv_bytes": 1070292540672,
+        "read_chars": 1070254222434,
+        "read_bytes": 978944,
+        "kv_GBps": 30.447008218298144,
+        "physical_GBps": 2.7848382456762283e-05,
+        "speedup": 11.986378664949765
+      },
+      "steady": {
+        "seconds": 21.106994152069092,
+        "mean_step_s": 10.553497076034546,
+        "samples": 512,
+        "samples_s": 24.25736210050588,
+        "gpu_pct": 78.39833019152448,
+        "peak_gib": 78.55415868759155,
+        "kv_bytes": 713528360448,
+        "read_chars": 713502126595,
+        "read_bytes": 0,
+        "kv_GBps": 33.8053043132176,
+        "physical_GBps": 0.0,
+        "speedup": 11.048050320148787
+      },
+      "train_loss": 0.5084311167399088,
+      "eval_loss": 0.4756564199924469,
+      "minADE6_m": 0.8089772920310497,
+      "validation_clips": 100,
+      "max_abs_shard_delta_m": 0.0010244175791740417
+    }
+  },
+  "exact_rank_pose_order": true,
+  "compare_order": [
+    "online",
+    "cold",
+    "warm"
+  ],
+  "comparison_baseline": "sft_stage2_h20, previous same-node measurement",
+  "validation_chunk": 99,
+  "samples_per_clip": 6,
+  "samples_per_forward": 2,
+  "precompute": {
+    "samples": 897,
+    "setup_s": 65.94981994200498,
+    "compute_and_write_s": 486.32825409341604,
+    "total_s": 552.278074035421,
+    "wall_s": 568.06623005867,
+    "bytes_per_clip": 1393610079,
+    "cache_bytes": 1250068240863
+  },
+  "precision_probe": {
+    "clips": 8,
+    "elements": 5574230016,
+    "differences_from_deepspeed": {
+      "original_amp": 4989633135,
+      "original_no_amp": 4989633135,
+      "bf16_amp_eval": 0,
+      "bf16_eval": 0
+    }
+  },
+  "cold-state": {
+    "mode": "cold",
+    "samples": 897,
+    "bytes": 1250068240863,
+    "pages": 305192589,
+    "resident": 0
+  },
+  "warm-state": {
+    "mode": "warm",
+    "samples": 768,
+    "bytes": 1070292540672,
+    "pages": 261302016,
+    "resident": 261302016
+  },
+  "replay-cold": {
+    "mode": "cold",
+    "samples": 768,
+    "bytes": 1070292540672,
+    "pages": 261302016,
+    "resident": 0,
+    "seconds": 110.23909184988588,
+    "read_bytes": 1070293250048,
+    "GBps": 9.708829442548678
+  },
+  "replay-warm": {
+    "mode": "warm",
+    "samples": 768,
+    "bytes": 1070292540672,
+    "pages": 261302016,
+    "resident": 261302016,
+    "seconds": 25.323781174607575,
+    "read_bytes": 0,
+    "GBps": 42.26432590347897
+  },
+  "replay24-cold": {
+    "mode": "cold",
+    "samples": 768,
+    "bytes": 1070292540672,
+    "pages": 261302016,
+    "resident": 0,
+    "readers": 24,
+    "seconds": 110.31349771376699,
+    "read_bytes": 1070293057536,
+    "GBps": 9.702280889045085
+  },
+  "replay24-warm": {
+    "mode": "warm",
+    "samples": 768,
+    "bytes": 1070292540672,
+    "pages": 261302016,
+    "resident": 261302016,
+    "readers": 24,
+    "seconds": 14.069919940084219,
+    "read_bytes": 0,
+    "GBps": 76.06955442744287
+  },
+  "ranks-cold": {
+    "mode": "cold",
+    "samples": 768,
+    "bytes": 1070292540672,
+    "pages": 261302016,
+    "resident": 0,
+    "processes": 8,
+    "whole_prefix": true,
+    "readers": 24,
+    "seconds": 41.4018021421507,
+    "read_bytes": 1070293057536,
+    "GBps": 25.851351518400392
+  },
+  "ranks-warm": {
+    "mode": "warm",
+    "samples": 768,
+    "bytes": 1070292540672,
+    "pages": 261302016,
+    "resident": 261302016,
+    "processes": 8,
+    "whole_prefix": true,
+    "readers": 24,
+    "seconds": 17.369319246150553,
+    "read_bytes": 0,
+    "GBps": 61.61971724419781
+  },
+  "compare": {
+    "tensors": 1782,
+    "elements": {
+      "vlm": 33396711664,
+      "expert": 2417222692
+    },
+    "different_tensors": {
+      "0-1": {
+        "by_module": {
+          "expert": 453
+        },
+        "max_abs_delta": 4.76837158203125e-07,
+        "unequal_values": 89333
+      },
+      "0-2": {
+        "by_module": {
+          "expert": 452
+        },
+        "max_abs_delta": 4.76837158203125e-07,
+        "unequal_values": 89119
+      },
+      "1-2": {
+        "by_module": {
+          "expert": 453
+        },
+        "max_abs_delta": 4.76837158203125e-07,
+        "unequal_values": 89333
+      }
+    }
+  },
+  "generation_shards": [
+    {
+      "shard": 0,
+      "clips": 13,
+      "seed": 42,
+      "online_m": 0.6288350786154087,
+      "warm_m": 0.6287753054728875,
+      "warm_delta_m": -5.977314252114674e-05,
+      "cold_m": 0.6289941301712623,
+      "cold_delta_m": 0.00015905155585360653
+    },
+    {
+      "shard": 1,
+      "clips": 13,
+      "seed": 43,
+      "online_m": 0.5535661768741332,
+      "warm_m": 0.5543738139363436,
+      "warm_delta_m": 0.0008076370622103202,
+      "cold_m": 0.5546001046895981,
+      "cold_delta_m": 0.0010339278154648524
+    },
+    {
+      "shard": 2,
+      "clips": 13,
+      "seed": 44,
+      "online_m": 0.6813370424967545,
+      "warm_m": 0.681275229041393,
+      "warm_delta_m": -6.181345536149241e-05,
+      "cold_m": 0.6818366749928548,
+      "cold_delta_m": 0.0004996324961002996
+    },
+    {
+      "shard": 3,
+      "clips": 13,
+      "seed": 45,
+      "online_m": 0.6230449504577197,
+      "warm_m": 0.623020928639632,
+      "warm_delta_m": -2.402181808769388e-05,
+      "cold_m": 0.6227428557781073,
+      "cold_delta_m": -0.0003020946796123969
+    },
+    {
+      "shard": 4,
+      "clips": 12,
+      "seed": 46,
+      "online_m": 1.0638522778948147,
+      "warm_m": 1.0639371126890182,
+      "warm_delta_m": 8.483479420351436e-05,
+      "cold_m": 1.0636268481612206,
+      "cold_delta_m": -0.0002254297335941846
+    },
+    {
+      "shard": 5,
+      "clips": 12,
+      "seed": 47,
+      "online_m": 1.1304384246468544,
+      "warm_m": 1.1303733214735985,
+      "warm_delta_m": -6.510317325592041e-05,
+      "cold_m": 1.1300760867695014,
+      "cold_delta_m": -0.0003623378773529584
+    },
+    {
+      "shard": 6,
+      "clips": 12,
+      "seed": 48,
+      "online_m": 1.3244966870794694,
+      "warm_m": 1.3245085198432207,
+      "warm_delta_m": 1.1832763751273845e-05,
+      "cold_m": 1.324286972482999,
+      "cold_delta_m": -0.00020971459647034507
+    },
+    {
+      "shard": 7,
+      "clips": 12,
+      "seed": 49,
+      "online_m": 0.5289505136509737,
+      "warm_m": 0.5279260960717996,
+      "warm_delta_m": -0.0010244175791740417,
+      "cold_m": 0.5287073875466982,
+      "cold_delta_m": -0.00024312610427545955
+    }
+  ],
+  "validation_dataset_sha256": "71f477ff6e5b7688b9d9d3a93e3f67acd197be57a8aa6fa24200d1ad47de1532"
+}
