@@ -144,6 +144,19 @@ Budget host memory and disk for gathered checkpoints, including both Super stage
 The Super recipe's one-camera debug run already calls for eight H100 80 GB GPUs.
 A shorter schedule still processes all six slots. Verify capacity on your system.
 
+As a reference point, one two-step Super run with native cameras on a node with
+eight H100 80 GB GPUs used the following. GPU and host memory were sampled every
+20 seconds.
+
+| Step | GPU memory | Host memory in use | Weights written |
+|---|---|---|---|
+| Evaluation | about 70 GiB on one GPU | little above idle | none |
+| VLM stage | about 30 GiB per GPU | peak near 800 GiB | about 67 GiB |
+| Expert stage | about 23 GiB per GPU | peak near 245 GiB | about 67 GiB |
+
+The node showed about 100 GiB in use before the job. Two updates per stage do not
+bound the epoch schedule, whose checkpoints also hold optimizer state.
+
 ## Two-step experiment
 
 These Bash commands use one draw on two fixed validation windows, then two optimizer

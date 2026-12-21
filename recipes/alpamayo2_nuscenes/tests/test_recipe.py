@@ -4,6 +4,7 @@
 """CPU tests for both data layouts, public trainer configuration and scoring."""
 
 import json
+import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -18,7 +19,7 @@ from a2_nuscenes.closed_loop import compare
 from a2_nuscenes.dataset import NuScenesDataset
 from a2_nuscenes.evaluate import candidate_seed, displacement, score
 from a2_nuscenes.geometry import pick_frames, tele_crop_box, to_t0_frame
-from a2_nuscenes.train import RECIPE, final_checkpoint, training_command
+from a2_nuscenes.train import RECIPE, final_checkpoint, training_command, training_environment
 from a2_nuscenes.windows import _write_windows, place_windows, split_scenes, window_frame_poses
 
 
@@ -186,6 +187,15 @@ def test_training_command_composes_with_public_recipe(monkeypatch, tmp_path, sta
     assert cfg.trainer.max_steps == (steps or -1)
     if stage == "expert":
         assert cfg.model.stage1_vlm_checkpoint_path.endswith("/checkpoint-2")
+
+
+def test_training_environment_puts_trainer_tools_on_path(monkeypatch):
+    monkeypatch.setenv("PATH", "/usr/bin")
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    env = training_environment("a2s")
+    tools = RECIPE.parent / "alpamayo2_sft/.venv/bin"
+    assert env["PATH"].split(os.pathsep) == [str(tools), "/usr/bin"]
+    assert env["PYTHONPATH"] == str(RECIPE)
 
 
 def test_incomplete_training_is_rejected(tmp_path):

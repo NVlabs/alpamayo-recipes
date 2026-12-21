@@ -66,6 +66,15 @@ def training_command(args, stage, previous=None):
     return command
 
 
+def training_environment(rig):
+    """Act like an activated trainer environment, so DeepSpeed finds its ninja for CPU Adam."""
+    env = os.environ.copy()
+    tools = RECIPE.parent / PACKAGES[rig] / ".venv/bin"
+    env["PATH"] = os.pathsep.join(filter(None, [str(tools), env.get("PATH")]))
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(RECIPE), env.get("PYTHONPATH")]))
+    return env
+
+
 def final_checkpoint(folder: Path, steps: int) -> Path:
     candidates = [p for p in folder.glob("checkpoint-*") if p.name[11:].isdigit()]
     if not candidates:
@@ -124,9 +133,7 @@ def main():
         if args.dry_run:
             checkpoint = args.out.absolute() / stage / f"checkpoint-{args.steps or 'LAST'}"
             continue
-        env = os.environ.copy()
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(RECIPE), env.get("PYTHONPATH")]))
-        subprocess.run(command, check=True, cwd=RECIPE, env=env)
+        subprocess.run(command, check=True, cwd=RECIPE, env=training_environment(args.rig))
         checkpoint = final_checkpoint(args.out.absolute() / stage, args.steps)
     if not args.dry_run:
         complete_processor(args.base, checkpoint)
