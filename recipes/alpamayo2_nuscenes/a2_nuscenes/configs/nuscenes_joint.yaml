@@ -1,0 +1,7 @@
+defaults:
+  - sft_joint
+  - nuscenes
+  - _self_
+
+nuscenes:
+  rig: a2e
