@@ -47,18 +47,26 @@ def to_t0_frame(poses: np.ndarray, present: np.ndarray) -> tuple[np.ndarray, np.
 
 
 def pick_frames(ts: np.ndarray, targets: np.ndarray, max_err_us: int = 150_000):
-    """Pick distinct frames at or before each target, working backwards to avoid reuse."""
+    """Pick the capture nearest each increasing target time. Also return the largest offset.
+
+    Work backwards and keep every pick earlier than the one after it, so a camera that skipped
+    a frame contributes the next earlier capture instead of the same image twice. A tie goes to
+    the earlier capture. The nearest capture can follow its target, the anchor included.
+    """
     ts = np.asarray(ts, dtype=np.int64)
     targets = np.asarray(targets, dtype=np.int64)
     picks = []
     upper = len(ts)
     for target in targets[::-1]:
-        upper = int(np.searchsorted(ts[:upper], target, side="right")) - 1
-        if upper < 0:
+        if upper == 0:
             raise ValueError("insufficient camera history")
-        picks.append(upper)
+        pick = int(np.searchsorted(ts[:upper], target))
+        if pick == upper or (pick > 0 and target - ts[pick - 1] <= ts[pick] - target):
+            pick -= 1
+        picks.append(pick)
+        upper = pick
     picks.reverse()
-    err = int((targets - ts[picks]).max())
+    err = int(np.abs(ts[picks] - targets).max())
     if err > max_err_us:
         raise ValueError("camera gap")
     return picks, err

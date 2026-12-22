@@ -162,7 +162,8 @@ def main():
             raise ValueError(f"Invalid predictions for {uuid}")
         np.savez_compressed(args.out / f"{uuid}.npz", xyz=xyz, seeds=seeds)
         print(
-            f"{i + 1}/{len(dataset)} {uuid} max frame age {info['max_pick_err_us']} us", flush=True
+            f"{i + 1}/{len(dataset)} {uuid} max frame offset {info['max_pick_err_us']} us",
+            flush=True,
         )
     summary = score(args.index, args.out, dataset.clip_ids, args.draws, args.seed)
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")

@@ -64,9 +64,13 @@ sorted training scene instead. Counts below precede window filtering.
   each grid point. Store 20 history poses including the anchor and 64 future labels.
   Reject windows with less than 1 cm net horizontal displacement over the future.
   This makes the cohort conditional on motion and excludes many stopped examples.
-* Select distinct camera frames backwards, always at or before the requested time
-  and at most 150 ms old. Check both schedules and all wide-view sources before
-  accepting a window. Using the nearest frame on either side can include future pixels.
+* For each requested time, take each camera's nearest capture, at most 150 ms away.
+  Select backwards so that no image is used twice. Check both schedules and all
+  wide-view sources before accepting a window. The six cameras fire in sequence within
+  each 83 ms cycle. The nearest captures of the right and rear cameras therefore
+  usually follow the requested time, the anchor included, by up to about 35 ms, and by
+  more where a frame is missing. Take the latest earlier capture instead if your
+  application must not see pixels from after the anchor.
 * Store the index as `windows_{train,holdout,val}.parquet` and one calibration and
   frame lookup per scene in `scenes/`. Generation reads no future-pose column.
   History, targets and generated trajectories use the ego frame at the anchor
@@ -83,9 +87,9 @@ absent. The measured rear-centre camera can contribute to reprojection.
 
 | Slot | Native input | Virtual input |
 |---|---|---|
-| 0 | CAM_FRONT_LEFT | 120° view, yaw +67° |
-| 1 | CAM_FRONT | 120° view, yaw 0° |
-| 2 | CAM_FRONT_RIGHT | 120° view, yaw −66° |
+| 0 | CAM_FRONT_LEFT | 120° view, facing about 66° left |
+| 1 | CAM_FRONT | 120° view, facing ahead |
+| 2 | CAM_FRONT_RIGHT | 120° view, facing about 66° right |
 | 3 | CAM_BACK_LEFT | Same measured view |
 | 5 | CAM_BACK_RIGHT | Same measured view |
 | 6 | 30° crop of CAM_FRONT | Same crop of the measured front |
@@ -94,19 +98,25 @@ Use a crop width of `2 fx tan(15°)` around the calibrated principal point
 `(cx, cy)`, preserving the image aspect ratio. Reject an out-of-bounds crop.
 Cropping approximates angular coverage and cannot recover telephoto detail.
 
-[virtual120.py](a2_nuscenes/virtual120.py) constructs three distinct equidistant
-cameras. At each pixel centre, let `r` be its radius from the image centre, in
-pixels. The off-axis angle is `r × radians(120) / width`. Rotate the unit ray into
-the ego frame, then into each calibrated pinhole using the inverse mounting rotation.
+[virtual120.py](a2_nuscenes/virtual120.py) renders the three views through the
+calibration of the three 120° cameras of one
+[PhysicalAI-AV](https://huggingface.co/datasets/nvidia/PhysicalAI-Autonomous-Vehicles)
+clip. [virtual120_cameras.json](a2_nuscenes/virtual120_cameras.json) holds each
+camera's principal point, f-theta polynomial and mounting rotation. Scale each output
+pixel centre to the 1920 × 1080 calibration grid and let `r` be its distance from
+the principal point, in pixels. The off-axis angle is the polynomial `bw_poly`
+evaluated at `r`. Rotate the unit ray into the ego frame with the camera's mounting
+rotation, then into each calibrated pinhole using the inverse mounting rotation.
 Project positive-depth rays with the measured intrinsics. Among valid sources, choose
 the optical axis closest to the ray and bilinearly sample RGB. Leave uncovered pixels
 at RGB (128, 128, 128). The notebook reports coverage for each view.
 
-These are idealized lenses. Ignoring translation, depth and trigger offsets can create
-seams and duplicate nearby objects. Inspect lane lines and nearby vehicles at overlaps.
-Check for a visible hood or an inconsistent bottom-of-image mask. If testing a hood
-mask, freeze it per camera and run a separate matched ablation. This recipe adds no
-hood mask. A single front camera cannot fill views to its sides. For the
+The reprojection applies rotations only. Ignoring translation, depth and trigger
+offsets can create seams and duplicate nearby objects. Inspect lane lines and nearby
+vehicles at overlaps. Check for a visible hood or an inconsistent bottom-of-image
+mask. If testing a hood mask, freeze it per camera and run a separate matched
+ablation. This recipe adds no hood mask. A single front camera cannot fill views to
+its sides. For the
 [ONCE and Tartan Drive examples](../alpamayo2edge_sft/README.md#optional-once-and-tartan-drive-data),
 keep their measured front view and apply the same timing and split checks.
 

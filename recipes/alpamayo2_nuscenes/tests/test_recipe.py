@@ -53,11 +53,15 @@ def test_official_splits():
         assert len(set().union(*splits.values())) == sum(counts)
 
 
-def test_picks_are_causal_and_unique():
-    assert pick_frames([0, 10, 21], [11, 20]) == ([0, 1], 11)
-    assert pick_frames([0, 11], [10]) == ([0], 10)
+def test_picks_are_nearest_and_unique():
+    assert pick_frames([0, 10, 21], [11, 20]) == ([1, 2], 1)
+    # The nearest capture can follow its target. A tie goes to the earlier one.
+    assert pick_frames([0, 11], [10]) == ([1], 1)
+    assert pick_frames([0, 20], [10]) == ([0], 10)
+    # A camera that skipped a frame supplies the next earlier capture, never one image twice.
+    assert pick_frames([0, 10], [9, 10]) == ([0, 1], 9)
     with pytest.raises(ValueError, match="history"):
-        pick_frames([11], [10])
+        pick_frames([11], [10, 11])
     with pytest.raises(ValueError, match="gap"):
         pick_frames([0], [150_001])
 
@@ -83,14 +87,19 @@ def test_telephoto_and_wide_projection(scene):
     assert tele_crop_box(40, 30, 16, 64, 36, 30) == (19, 10, 41, 22)
     with pytest.raises(ValueError):
         tele_crop_box(40, 2, 16, 64, 36, 30)
-    for slot, yaw in virtual120.YAW_DEG.items():
+    # The calibrated wide cameras look about 66 degrees left, ahead and 66 degrees right.
+    for slot, yaw in {0: 66.5, 1: -0.9, 2: -66.0}.items():
         rays = virtual120.target_rays(slot, (65, 37))
         np.testing.assert_allclose(np.linalg.norm(rays, axis=-1), 1, atol=1e-6)
-        np.testing.assert_allclose(np.degrees(np.arctan2(*rays[18, 32, 1::-1])), yaw, atol=1e-4)
+        np.testing.assert_allclose(np.degrees(np.arctan2(*rays[18, 32, 1::-1])), yaw, atol=0.1)
+        assert 118 < np.degrees(np.arccos(rays[18, 0] @ rays[18, -1])) < 122
     mapping = virtual120.build_ray_map(scene["calib"], scene["size"], 1, (65, 37))
     assert mapping["source_id"][18, 32] == 0
     assert mapping["source_id"][0, 0] == 255
-    assert mapping["u"][18, 32] == pytest.approx(31.5)
+    assert mapping["u"][18, 32] == pytest.approx(31.5, abs=1)
+    image = np.arange(24, dtype=np.uint8).reshape(2, 4, 3)
+    samples = virtual120.bilinear(image, np.array([0.25, 3.0]), np.array([0.0, 1.0]))
+    np.testing.assert_array_equal(samples, [[1, 2, 3], [21, 22, 23]])
 
 
 @pytest.mark.parametrize("rig,frames", [("a2e", 22), ("a2s", 24)])

@@ -265,7 +265,7 @@ def test_recipe_packages_keep_recipe_local_metadata() -> None:
             ]
             assert (recipe_dir / "a2_nuscenes" / "__init__.py").is_file()
             assert pyproject["tool"]["setuptools"]["package-data"]["a2_nuscenes"] == [
-                "configs/*.yaml"
+                "configs/*.yaml", "virtual120_cameras.json"
             ]
         elif recipe_dir.name == "alpamayo2edge_moe":
             # The MoE package depends on the sibling Edge SFT recipe.

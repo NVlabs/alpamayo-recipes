@@ -1,0 +1,73 @@
+{
+  "source": {
+    "dataset": "nvidia/PhysicalAI-Autonomous-Vehicles",
+    "clip_id": "01d3588e-bca7-4a18-8e74-c6cfe9e996db",
+    "files": [
+      "calibration/camera_intrinsics/camera_intrinsics.chunk_0000.parquet",
+      "calibration/sensor_extrinsics/sensor_extrinsics.chunk_0000.parquet"
+    ]
+  },
+  "projection": "f-theta: off-axis angle theta(r) = sum(bw_poly[k] * r**k) in radians, r in pixels from (cx, cy). Camera axes are right, down, forward. rotation_xyzw turns camera axes into vehicle axes (x forward, y left, z up).",
+  "slots": {
+    "0": {
+      "sensor": "camera_cross_left_120fov",
+      "width": 1920,
+      "height": 1080,
+      "cx": 952.3882333471934,
+      "cy": 536.2482702952029,
+      "bw_poly": [
+        0.0,
+        0.00108203285781201,
+        -3.598621441955193e-10,
+        3.073298469912671e-11,
+        -6.2552861870719635e-15
+      ],
+      "rotation_xyzw": [
+        0.6946982160347315,
+        -0.1398675359630914,
+        0.14228399272254488,
+        -0.6910764982523322
+      ]
+    },
+    "1": {
+      "sensor": "camera_front_wide_120fov",
+      "width": 1920,
+      "height": 1080,
+      "cx": 960.4831853638253,
+      "cy": 541.3249268634686,
+      "bw_poly": [
+        0.0,
+        0.0010817731774295687,
+        6.446920207392004e-09,
+        1.8453819761925645e-11,
+        1.3899345785161075e-15
+      ],
+      "rotation_xyzw": [
+        -0.4965945357901909,
+        0.5075171894973457,
+        -0.5004627207751038,
+        0.4953354767250379
+      ]
+    },
+    "2": {
+      "sensor": "camera_cross_right_120fov",
+      "width": 1920,
+      "height": 1080,
+      "cx": 957.8476236174636,
+      "cy": 546.7519094280443,
+      "bw_poly": [
+        0.0,
+        0.0010810606312588785,
+        -2.91707342575443e-11,
+        2.9789909780540616e-11,
+        -5.173687915192277e-15
+      ],
+      "rotation_xyzw": [
+        0.14530732209588812,
+        -0.6889028992242223,
+        0.6940814350484894,
+        -0.15016503956251723
+      ]
+    }
+  }
+}

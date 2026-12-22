@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Resample the six nuScenes pinholes into three equidistant views at infinity."""
+"""Resample the six nuScenes pinholes into three calibrated 120-degree views at infinity."""
 
 from __future__ import annotations
 
@@ -23,25 +23,31 @@ SOURCES = (
     "CAM_BACK_RIGHT",
     "CAM_BACK",
 )
+FILL = 128
 
 
-# Approximate optical axes in ego coordinates. Positive yaw faces left.
-YAW_DEG = {0: 67, 1: 0, 2: -66}
+@lru_cache(maxsize=1)
+def target_cameras() -> dict:
+    """Slot -> the f-theta calibration of one wide camera on a PhysicalAI-AV recording rig."""
+    return json.loads(Path(__file__).with_name("virtual120_cameras.json").read_text())["slots"]
 
 
 def target_rays(slot: int, size: tuple[int, int]) -> np.ndarray:
-    """Equidistant lens, 120 degrees horizontally, optical centre at the image centre."""
+    """[height, width, 3] unit rays in ego axes (x forward, y left, z up) at the pixel centres."""
+    from scipy.spatial.transform import Rotation
+
+    camera = target_cameras()[str(slot)]
     width, height = size
-    x, y = np.meshgrid(np.arange(width) + 0.5 - width / 2, np.arange(height) + 0.5 - height / 2)
-    radius = np.hypot(x, y)
-    theta = radius * np.deg2rad(120) / width
+    # Pixel centres of the output grid, in the pixel units of the calibration.
+    u = (np.arange(width, dtype=np.float64) + 0.5) * camera["width"] / width - 0.5
+    v = (np.arange(height, dtype=np.float64) + 0.5) * camera["height"] / height - 0.5
+    dx, dy = np.meshgrid(u - camera["cx"], v - camera["cy"])
+    radius = np.hypot(dx, dy)
+    theta = np.polynomial.polynomial.polyval(radius, camera["bw_poly"])
     scale = np.divide(np.sin(theta), radius, out=np.zeros_like(radius), where=radius > 0)
-    forward, left, up = np.cos(theta), -x * scale, -y * scale
-    yaw = np.deg2rad(YAW_DEG[slot])
-    c, s = np.cos(yaw), np.sin(yaw)
-    return np.stack([c * forward - s * left, s * forward + c * left, up], axis=-1).astype(
-        np.float32
-    )
+    rays = np.stack([dx * scale, dy * scale, np.cos(theta)], axis=-1).astype(np.float32)
+    rotation = Rotation.from_quat(camera["rotation_xyzw"]).as_matrix().astype(np.float32)
+    return (rays.reshape(-1, 3) @ rotation.T).reshape(height, width, 3)
 
 
 def build_ray_map(calib: dict, source_size, slot: int, size=FRAME_SIZE) -> dict:
@@ -100,14 +106,28 @@ def coverage(mapping: dict) -> dict:
     }
 
 
+def bilinear(image: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Sample an HWC uint8 image at in-bounds pixel coordinates, rounding to the nearest level."""
+    height, width = image.shape[:2]
+    x0 = np.minimum(np.floor(u).astype(np.int32), width - 2)
+    y0 = np.minimum(np.floor(v).astype(np.int32), height - 2)
+    dx, dy = (u - x0)[:, None], (v - y0)[:, None]
+    pixels = (
+        (1 - dx) * (1 - dy) * image[y0, x0]
+        + dx * (1 - dy) * image[y0, x0 + 1]
+        + (1 - dx) * dy * image[y0 + 1, x0]
+        + dx * dy * image[y0 + 1, x0 + 1]
+    )
+    return np.clip(np.rint(pixels), 0, 255).astype(np.uint8)
+
+
 def render_wide(scene: dict, requests: dict, nusc_root: Path):
     """requests: slot -> reference times (us). Returns {(slot, time): HWC uint8 image} and a render record.
 
-    For each reference time every source camera contributes its latest capture at or before that time, the rule the
+    For each reference time every source camera contributes its capture nearest to that time, the rule the
     native slots use, and each JPEG is decoded once.
     """
     from PIL import Image
-    from scipy.ndimage import map_coordinates
 
     maps = {slot: ray_map(scene, slot) for slot in requests}
     times = sorted({int(t) for values in requests.values() for t in values})
@@ -125,7 +145,7 @@ def render_wide(scene: dict, requests: dict, nusc_root: Path):
             slot for slot, values in requests.items() if timestamp in [int(t) for t in values]
         ]
         canvases = {
-            slot: np.full((FRAME_SIZE[1], FRAME_SIZE[0], 3), 128, np.uint8) for slot in active
+            slot: np.full((FRAME_SIZE[1], FRAME_SIZE[0], 3), FILL, np.uint8) for slot in active
         }
         for source, name in enumerate(SOURCES):
             selected = {slot: maps[slot]["source_id"] == source for slot in active}
@@ -140,13 +160,8 @@ def render_wide(scene: dict, requests: dict, nusc_root: Path):
                 pixels = np.asarray(image.convert("RGB"), dtype=np.uint8)
             for slot, mask in selected.items():
                 if mask.any():
-                    coords = [maps[slot]["v"][mask], maps[slot]["u"][mask]]
-                    canvases[slot][mask] = np.stack(
-                        [
-                            map_coordinates(channel, coords, order=1, mode="nearest")
-                            for channel in pixels.transpose(2, 0, 1)
-                        ],
-                        axis=-1,
+                    canvases[slot][mask] = bilinear(
+                        pixels, maps[slot]["u"][mask], maps[slot]["v"][mask]
                     )
         for slot, image in canvases.items():
             outputs[(slot, timestamp)] = image
