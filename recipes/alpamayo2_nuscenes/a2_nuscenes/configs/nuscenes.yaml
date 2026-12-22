@@ -41,5 +41,6 @@ trainer:
   max_steps: -1
   gradient_accumulation_steps: 8
   dataloader_num_workers: 0
+  eval_strategy: epoch
   save_strategy: epoch
   save_total_limit: 1

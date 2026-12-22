@@ -206,7 +206,9 @@ accumulation steps (global batch 64 on eight GPUs). The smoke run uses one
 accumulation step. Edge trains jointly for three epochs at 3.5e−6 with the
 [recipe multipliers](../alpamayo2edge_sft/configs/sft_base.yaml). Super trains
 the VLM for three epochs at 3e−6 and then the expert for five at 4e−5 with cosine
-decay and 10% warm-up. Compare matched training sizes. After SFT, each camera
+decay and 10% warm-up. With `--steps 0`, Edge and both Super stages report holdout
+loss after each epoch. Edge also evaluates before training. Short runs skip these
+holdout checks. Compare matched training sizes. After SFT, each camera
 layout has its own weights, so their difference combines training and inference.
 
 ## Read the scores

@@ -155,9 +155,7 @@ def test_scoring_uses_the_requested_subset(scene, tmp_path):
         score(tmp_path, tmp_path, ds.clip_ids, 1, 43)
 
 
-@pytest.mark.parametrize("stage", ["joint", "vlm", "expert"])
-@pytest.mark.parametrize("steps", [0, 2])
-def test_training_command_composes_with_public_recipe(monkeypatch, tmp_path, stage, steps):
+def _training_config(monkeypatch, tmp_path, stage, steps):
     monkeypatch.syspath_prepend(str(RECIPE.parent))
     rig = "a2e" if stage == "joint" else "a2s"
     args = SimpleNamespace(
@@ -174,12 +172,17 @@ def test_training_command_composes_with_public_recipe(monkeypatch, tmp_path, sta
     cmd = training_command(args, stage, tmp_path / "checkpoint-2")
     index = cmd.index("--config-name")
     with initialize_config_dir(config_dir=cmd[cmd.index("--config-path") + 1], version_base=None):
-        cfg = compose(config_name=cmd[index + 1], overrides=cmd[index + 2 :])
+        return compose(config_name=cmd[index + 1], overrides=cmd[index + 2 :])
+
+
+@pytest.mark.parametrize("stage", ["joint", "vlm", "expert"])
+@pytest.mark.parametrize("steps", [0, 2])
+def test_training_command_composes_with_public_recipe(monkeypatch, tmp_path, stage, steps):
+    cfg = _training_config(monkeypatch, tmp_path, stage, steps)
     assert not OmegaConf.missing_keys(cfg)
-    assert cfg.data.train_dataset.rig == rig
+    assert cfg.data.train_dataset.rig == ("a2e" if stage == "joint" else "a2s")
     assert cfg.data.train_dataset.variant == "virtual120"
     assert cfg.data.train_dataset.every == 8
-    assert cfg.data.val_dataset.split == "holdout"
     assert not cfg.data.train_dataset.preprocess.generation_mode
     assert cfg.data.train_dataset.preprocess.components_prompt == ["traj_future"]
     assert "chunk_ids" not in cfg.data.train_dataset
@@ -187,6 +190,16 @@ def test_training_command_composes_with_public_recipe(monkeypatch, tmp_path, sta
     assert cfg.trainer.max_steps == (steps or -1)
     if stage == "expert":
         assert cfg.model.stage1_vlm_checkpoint_path.endswith("/checkpoint-2")
+
+
+@pytest.mark.parametrize("stage", ["joint", "vlm", "expert"])
+@pytest.mark.parametrize("steps, strategy", [(0, "epoch"), (2, "no")])
+def test_holdout_evaluation_schedule(monkeypatch, tmp_path, stage, steps, strategy):
+    cfg = _training_config(monkeypatch, tmp_path, stage, steps)
+    assert cfg.data.val_dataset.split == "holdout"
+    assert not cfg.data.val_dataset.preprocess.generation_mode
+    assert cfg.trainer.get("eval_strategy", "no") == strategy
+    assert cfg.trainer.get("eval_on_start", False) == (stage == "joint" and steps == 0)
 
 
 def test_training_environment_puts_trainer_tools_on_path(monkeypatch):

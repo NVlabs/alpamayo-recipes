@@ -52,6 +52,7 @@ def training_command(args, stage, previous=None):
                 "trainer.gradient_accumulation_steps=1",
                 "trainer.warmup_steps=0",
                 "trainer.logging_steps=1",
+                "trainer.eval_strategy=no",
                 "trainer.save_strategy=steps",
                 f"trainer.save_steps={args.steps}",
                 "+trainer.save_only_model=true",
@@ -60,7 +61,7 @@ def training_command(args, stage, previous=None):
             ]
         )
         if stage == "joint":
-            command.extend(["trainer.eval_strategy=no", "trainer.eval_on_start=false"])
+            command.append("trainer.eval_on_start=false")
         else:
             command.append("trainer.warmup_ratio=0.0")
     return command
