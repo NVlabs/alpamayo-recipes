@@ -5,7 +5,7 @@
 [01 数据加载 Data Loading] ──CPU──► [02 数据传输与训练步开销 Data Transfer and Step Overhead] ──H2D(CPU→GPU)──► [03 前向反向 Forward & Backward] ──GPU──► [04 分布式训练与显存优化 Distributed Training and Memory Optimization]
 ```
 
-- **01 数据加载**:存储 → 解码 → CPU 预处理 → worker CPU 调度与内存
+- **01 数据加载**:数据初始化 → 视频解码 → 图像预处理 → worker 资源管理
 - **02 数据传输与训练步开销**:GC 冻结 / pinned memory / 异步 H2D / H2D 与 collate 重叠
 - **03 前向反向**:前向反向 / attention kernel / 编译器
 - **04 分布式训练与显存优化**:并行方法与配置 / FSDP 显存估算 / 通信重叠

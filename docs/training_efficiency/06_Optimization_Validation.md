@@ -53,7 +53,7 @@ A training speedup or slowdown may come from code changes, cluster load or node 
 
 **Experiment data**: (internal data, for reference)
 
-The decode-output preallocation investigation (see [item 1 of chapter 01](01_Data_Loading.md)) illustrates how controlled comparisons help assess optimization gains:
+The decode-output preallocation investigation (see [item 2 of chapter 01](01_Data_Loading.md)) illustrates how controlled comparisons help assess optimization gains:
 
 ![Left: the risk of misreading total runtime differences. Right: paired testing and phase-level analysis.](assets/06_same_window_paired_runs_and_the_node_set_confound.png)
 

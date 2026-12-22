@@ -4,7 +4,7 @@
 [01 Data Loading] ──CPU──► [02 Data Transfer and Step Overhead] ──H2D(CPU→GPU)──► [03 Forward & Backward] ──GPU──► [04 Distributed Training and Memory Optimization]
 ```
 
-- **01 Data Loading**: storage → decode → CPU preprocessing → worker CPU scheduling & memory
+- **01 Data Loading**: data initialization → video decode → image preprocessing → worker resource management
 - **02 Data Transfer and Step Overhead**: GC freeze / pinned memory / asynchronous H2D / H2D overlap with collate
 - **03 Forward & Backward**: forward-backward / attention kernels / the compiler
 - **04 Distributed Training and Memory Optimization**: parallel methods and configurations / FSDP memory estimates / communication overlap
