@@ -8,8 +8,8 @@ Techniques added continuously:
 2. Compile transformer blocks with `torch.compile`: fused kernels, fewer launches
 3. Use the compile bundle: adapt variable-length inputs for model compilation
 4. Input length: reduce excessive fixed padding to avoid unnecessary token computation
-5. Remove avoidable recompiles to reduce startup and restart time
-6. Use variable-length attention and verify the active kernel
+5. Diagnose `torch.compile` recompiles to reduce startup and restart time
+6. Use variable-length attention to skip padding
 
 ---
 
@@ -215,11 +215,11 @@ The S2 experiment reported input slot counts. It did not measure how changing th
 
 ---
 
-## 5. Remove avoidable recompiles to reduce startup and restart time
+## 5. Diagnose `torch.compile` recompiles to reduce startup and restart time
 
 **Idea**:
 
-![Remove avoidable recompiles to reduce startup and restart time](assets/03_compiling_a_shared_layer_once_guard_hygiene.png)
+![Shared-layer graph variants fall from 8 to 1, and one-node startup falls from 580 s to 280 s.](assets/03_compiling_a_shared_layer_once_guard_hygiene.png)
 
 With `torch.compile`, the same function can compile multiple times. Guards check whether the current call can reuse a compiled graph. For example, layers with the same structure can trigger separate compilations when a branch in their shared function depends on the layer index.
 
@@ -260,7 +260,7 @@ Notes:
 
 ---
 
-## 6. Use variable-length attention and verify the active kernel
+## 6. Use variable-length attention to skip padding
 
 **Idea**:
 

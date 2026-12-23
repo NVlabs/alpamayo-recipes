@@ -8,8 +8,8 @@
 2. 用 `torch.compile` 编译 transformer block: 融合 kernel,减少 launch
 3. 使用 compile bundle: 适配变长输入，支持模型编译
 4. 输入长度优化：缩短固定 padding，减少无效 token 计算
-5. 排查重编译原因，减少启动和重启开销
-6. 使用变长 attention，并验证实际 kernel 路由
+5. 排查 `torch.compile` 重编译，缩短启动和重启时间
+6. 变长 attention：跳过 padding 计算
 
 ---
 
@@ -214,11 +214,11 @@ S2 实验只报告了输入槽位的变化，未单独测量调整固定长度�
 
 ---
 
-## 5. 排查重编译原因，减少启动和重启开销
+## 5. 排查 `torch.compile` 重编译，缩短启动和重启时间
 
 **思路**:
 
-![排查重编译原因，减少启动和重启开销](assets/03_compiling_a_shared_layer_once_guard_hygiene.png)
+![共享层图变体从 8 个减到 1 个，单节点启动耗时从 580 s 降到 280 s。](assets/03_compiling_a_shared_layer_once_guard_hygiene.png)
 
 开启 `torch.compile` 后，同一个函数可能被重复编译。编译器用 guard 检查当前调用能否复用已编译的图。比如，相同结构的层调用同一个函数，但函数里的分支依赖层编号，不同层就可能触发重编译。
 
@@ -259,7 +259,7 @@ grep -n -A 6 'Recompiling function' compile.log
 
 ---
 
-## 6. 使用变长 attention，并验证实际 kernel 路由
+## 6. 变长 attention：跳过 padding 计算
 
 **思路**:
 
