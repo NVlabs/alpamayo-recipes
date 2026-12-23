@@ -5,7 +5,7 @@
 ```
 
 - **01 Data Loading**: data initialization → video decode → image preprocessing → worker resource management
-- **02 Data Transfer and Step Overhead**: GC freeze / pinned memory / asynchronous H2D / H2D overlap with collate
+- **02 Data Transfer and Step Overhead**: GC freeze / pinned memory / asynchronous H2D / H2D overlap with collate / metric and control-signal communication
 - **03 Forward & Backward**: forward-backward / attention kernels / the compiler
 - **04 Distributed Training and Memory Optimization**: parallel methods and configurations / FSDP memory estimates / communication overlap
 
