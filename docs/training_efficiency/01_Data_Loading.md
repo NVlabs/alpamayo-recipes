@@ -450,5 +450,6 @@ Notes:
 
 - The figure uses the hybrid-preprocessing baseline (per-frame conversion and resizing, followed by batched processing) of 0.760 s, falling to 0.589 s (about −23%), combining CPU partitioning with the preprocessing optimization of resizing uint8 frames before converting them to floating point. The table holds uint8 preprocessing fixed: its 0.668 → 0.589 s reduction of about 12% better isolates CPU partitioning. The figure's severe-stall data comes from a separate set of step experiments.
 - The example node has 96 physical cores and 192 SMT threads, with 3 physical trainer cores reserved per rank. This is an experimental choice, not a universal recommendation. Reserving too many trainer cores can starve workers; compare data waits and end-to-end time in the actual configuration.
+- **Check forward time when tuning worker count.** In a separate S2 experiment, increasing workers per rank from 4 to 10 cut the severe-stall rate from 35.0% to 0.1%, while median forward time rose from 0.42 s to 0.76 s. Choose a configuration by whole-step wall clock, then use arrival and forward timings to explain the result.
 
 **Use when**: increasing worker count lengthens forward/backward without changing GPU work, profiling shows host-launch gaps, and node topology permits separate CPU resources.

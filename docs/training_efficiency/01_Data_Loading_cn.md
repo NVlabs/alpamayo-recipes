@@ -448,5 +448,6 @@ bind_trainer_and_workers(rank_core_groups, trainer_phys_cores=3)
 
 -  表中 0.668 → 0.589 s 的约 12% 降幅说明 CPU 分区的单项收益。图中以 hybrid（转换与 resize 逐帧执行，后续处理合批执行）预处理的 0.760 s 为基线，降至 0.589 s，约降低 23%，除 CPU 分区外，还包含“先用 uint8 做 resize，再转浮点”的预处理优化。
 - 样例节点有 96 个物理核、192 个 SMT 线程，每 rank 的 trainer 预留 3 个物理核；这是实验选择，不是通用推荐值。给 trainer 留核过多也会挤压 worker 资源，应在实际配置下比较数据等待和端到端耗时。
+- **调整 worker 数量时也看 forward。** 另一组 S2 实验把每 rank 的 worker 从 4 加到 10，严重停顿比例从 35.0% 降到 0.1%，forward 中位数却从 0.42 s 增到 0.76 s。选配置时用整步 `wall clock` 判断收益，再用 `arrival` 和 forward 耗时解释收益来自哪里。
 
 **适用场景**:增加 worker 后 forward/backward 变长，但 GPU 工作量没变；profile 显示 host launch 间隙，并且节点拓扑允许划分独立 CPU 资源。

@@ -10,6 +10,7 @@
 4. 输入长度优化：缩短固定 padding，减少无效 token 计算
 5. 排查 `torch.compile` 重编译，缩短启动和重启时间
 6. 变长 attention：跳过 padding 计算
+7. 反向重算与显存分配：修复梯度 NaN 和 GPU OOM
 
 ---
 
@@ -64,7 +65,7 @@ else:
 
 - NVML 峰值下降约 45.7 GiB。另一次带显存拆解的复测中，约 38 GiB 来自 allocator cache 与碎片，至少 6.32 GiB 来自 head 输出本身。
 
-**适用场景**：只有少量位置参与 loss，且下游可用紧凑 logits 的非 expert SFT。显存限制 batch size 时，可按 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 看显存 trace，确认 `lm_head` 的输出是主要开销之一。
+**适用场景**：只有少量位置参与 loss，且下游可用紧凑 logits 的非 expert SFT。显存限制 batch size 时，可按 [05 章第 10 项](05_Training_Efficiency_Monitoring_cn.md) 看显存 trace，确认 `lm_head` 的输出是主要开销之一。
 
 ---
 
@@ -74,7 +75,7 @@ else:
 
 ![单个 transformer block 的 kernel 流示意。eager：12 个独立 launch 的 kernel，matmul / attention（蓝色）之间夹着小的 element-wise kernel（橙色）；compiled：同样的 matmul，小 kernel 被融合成 6 个蓝色 kernel；右侧是一节点的实测：1.580 → 1.175 s/step，峰值显存 29.5 → 26.4 GiB。](assets/03_compiling_the_transformer_blocks_fused_kernels_fewer_launche.png)
 
-transformer 除了大矩阵乘法，还有 norm、激活、残差等许多小操作。eager 模式下，这些操作往往分别启动 GPU kernel，反复读写显存，并消耗 CPU 的 kernel 发射时间。每卡 batch 较小时，这些开销尤其明显，可能出现**设备利用率很高、MFU 却很低**的情况（MFU 见 [05 章第 5 项](05_Efficiency_Measurement_cn.md)）。
+transformer 除了大矩阵乘法，还有 norm、激活、残差等许多小操作。eager 模式下，这些操作往往分别启动 GPU kernel，反复读写显存，并消耗 CPU 的 kernel 发射时间。每卡 batch 较小时，这些开销尤其明显，可能出现**设备利用率很高、MFU 却很低**的情况（MFU 见 [05 章第 5 项](05_Training_Efficiency_Monitoring_cn.md)）。
 
 `torch.compile` 可以把多个小操作融合，减少 kernel 启动和中间张量的显存读写，也能优化反向计算。前提是相关代码能被编译器捕获；数据相关的 Python 分支、读取张量值，以及输入形状变化，都可能导致编译失败、回退或重复编译。`dynamic=True` 可帮助处理变化的输入长度，但仍需检查重编译日志。
 
@@ -119,7 +120,7 @@ model.zero_grad(set_to_none=True)  # 不执行 optimizer.step()
 - 编译会增加首次运行和重新编译时的启动开销，长时间训练更容易抵消这部分成本；评估时应同时考虑启动时间和稳态每步耗时。
 - 先在单节点上固定 attention kernel，对比 eager 与 compiled，并检查重编译日志，再扩展到多节点。
 
-**适用场景**：按 [05 章第 5、10 项](05_Efficiency_Measurement_cn.md) 观察到设备利用率较高、MFU 偏低，且 profiler 显示许多短 kernel 和 launch 间隙。固定 attention 后端对比，按第 2 项量稳态 `wall clock`，另记编译启动耗时。
+**适用场景**：按 [05 章第 5、10 项](05_Training_Efficiency_Monitoring_cn.md) 观察到设备利用率较高、MFU 偏低，且 profiler 显示许多短 kernel 和 launch 间隙。固定 attention 后端对比，按第 2 项量稳态 `wall clock`，另记编译启动耗时。
 
 ---
 
@@ -151,7 +152,7 @@ cosmos_rl:
 | 指标 | 基线 | bundle + cuDNN attention | 变化 |
 |---|---:|---:|---:|
 | `iteration time` | 5.60 s | 3.30 s | 1.70 倍加速 |
-| OFU（见 [05 章第 5 项](05_Efficiency_Measurement_cn.md)） | 17.3% | 24.8% | +7.5 个百分点 |
+| OFU（见 [05 章第 5 项](05_Training_Efficiency_Monitoring_cn.md)） | 17.3% | 24.8% | +7.5 个百分点 |
 
 说明:
 
@@ -159,7 +160,7 @@ cosmos_rl:
 - 在 2B 生产配方上进行了 10,000 步验证，loss 和轨迹误差指标与未适配基线的差异均在容差内。
 - 前向和反向也与原始实现做了数值对比：fp32 下语言模型结果逐位一致，视觉部分的差异在浮点误差范围内。
 
-**适用场景**：按 [05 章第 3、10 项](05_Efficiency_Measurement_cn.md) 定位到 forward 的 Python 或 launch 开销，且编译日志显示变长输入、数据相关分支等阻碍了图捕获。调整后同时比较启动耗时和稳态 `wall clock`。
+**适用场景**：按 [05 章第 3、10 项](05_Training_Efficiency_Monitoring_cn.md) 定位到 forward 的 Python 或 launch 开销，且编译日志显示变长输入、数据相关分支等阻碍了图捕获。调整后同时比较启动耗时和稳态 `wall clock`。
 
 ---
 
@@ -210,7 +211,7 @@ batch = data_packer.sft_collate_fn(raw_batch, computed_max_len=max_len)
 
 S2 实验只报告了输入槽位的变化，未单独测量调整固定长度后的 step 耗时。
 
-**适用场景**：已使用固定 padding，且实测最长样本明显短于设定长度。如果编译日志显示序列长度变化触发了重编译，也可试用固定长度。按 [05 章第 2 项](05_Efficiency_Measurement_cn.md) 量稳态 `wall clock`，另记启动耗时，判断减少的编译时间能否抵消额外 padding 的开销。
+**适用场景**：已使用固定 padding，且实测最长样本明显短于设定长度。如果编译日志显示序列长度变化触发了重编译，也可试用固定长度。按 [05 章第 2 项](05_Training_Efficiency_Monitoring_cn.md) 量稳态 `wall clock`，另记启动耗时，判断减少的编译时间能否抵消额外 padding 的开销。
 
 ---
 
@@ -255,7 +256,7 @@ grep -n -A 6 'Recompiling function' compile.log
 - 收益主要在启动阶段。单节点从 step 20 到最后一条 step 日志的平均 `wall clock` 从 1.179 降到 1.167 s/step，原实验认为差异在噪声内。
 - 一张图不是所有模型的目标。确有不同执行语义的输入可以保留不同图；应减少无意义变体，而非删除必要 guard。
 
-**适用场景**：启动或恢复后的前几步明显偏慢，或稳态中偶发慢 step。启动耗时按每个 segment 单独计量，例如从首条日志到该段第 20 个训练 step。稳态按 [05 章第 2、6 项](05_Efficiency_Measurement_cn.md) 看 `wall clock` 和逐步 `iteration time`，再把慢 step 的时间戳与对应 rank 的 `recompiles` 日志对照，确认是否由 guard 失败触发重编译。
+**适用场景**：启动或恢复后的前几步明显偏慢，或稳态中偶发慢 step。启动耗时按每个 segment 单独计量，例如从首条日志到该段第 20 个训练 step。稳态按 [05 章第 2、6 项](05_Training_Efficiency_Monitoring_cn.md) 看 `wall clock` 和逐步 `iteration time`，再把慢 step 的时间戳与对应 rank 的 `recompiles` 日志对照，确认是否由 guard 失败触发重编译。
 
 ---
 
@@ -313,4 +314,43 @@ PyTorch 2.8，两组均开启编译，使用 4 个八卡节点跑 1,000 步。�
 
 这组实验的稠密 mask 路径用 cuDNN SDPA，动态 padding 按 128 对齐。变长路径用 FA2，动态 padding 按 8 对齐。表中耗时反映的是整条路径切换的效果。
 
-**适用场景**：样本长度差异大，且 [05 章第 1、3 项](05_Efficiency_Measurement_cn.md) 的逐 rank 遥测显示 `arrival` 正常、forward 耗时偏高。再按 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 看 profiler，确认 attention 或 mask 构造占比较高，并核对实际运行的 kernel。模型的注意力规则能由变长接口表达时，再按 [06 章第 1 项](06_Optimization_Validation_cn.md) 验证数值一致性。
+**适用场景**：样本长度差异大，且 [05 章第 1、3 项](05_Training_Efficiency_Monitoring_cn.md) 的逐 rank 遥测显示 `arrival` 正常、forward 耗时偏高。再按 [05 章第 10 项](05_Training_Efficiency_Monitoring_cn.md) 看 profiler，确认 attention 或 mask 构造占比较高，并核对实际运行的 kernel。模型的注意力规则能由变长接口表达时，再按 [06 章第 1 项](06_Optimization_Validation_cn.md) 验证数值一致性。
+
+---
+
+## 7. 反向重算与显存分配：修复梯度 NaN 和 GPU OOM
+
+**思路**：
+
+一次训练任务反复重启时，前向 loss 正常，但反向梯度总在同样的 step 出现 NaN。该任务还遇到了 attention kernel 申请显存失败。这两个现象需要分别定位。
+
+![上图对比共享权重的梯度写入与通信时序，下图对比 attention kernel 申请显存时缓存页的占用。](assets/03_non_reentrant_activation_checkpointing_and_an_allocator_that.png)
+
+图中上半部分示意梯度写入顺序，下半部分示意显存分配。显存条的长度用于示意，实验只报告了故障时约 99% 的 reserved 占比。
+
+- **反向梯度 NaN**：activation checkpointing 在 backward 时重算部分前向。这个案例中，token embedding 与 `lm_head` 共享权重。重入式重算使第二份梯度写入时，第一次梯度通信还在进行。改用非重入模式（`use_reentrant=False`）后，两份梯度在这次通信前就都已写入。
+- **attention kernel OOM**：`allocated` 是 PyTorch 活跃张量占用，`reserved` 还包含分配器留着复用的空间。案例中 `reserved` 接近设备显存的 99%，attention kernel 直接向 CUDA 申请显存失败。如果是 batch 或序列长度变化造成的碎片，可测试 `expandable_segments`。它让分配段按需增长，减少难以复用的小块空闲显存。[PyTorch CUDA 内存管理文档](https://docs.pytorch.org/docs/2.8/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
+
+**实现示例**
+
+```python
+import os
+
+# 在新进程初始化 CUDA 前设置默认值，已有显式配置优先。
+# 混合训练和推理时，先检查与 vLLM sleep mode 等内存配置的兼容性。
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+# VLM 和分类模型共用此配置，避免依赖 Transformers 版本的默认行为。
+GRADIENT_CHECKPOINTING_KWARGS = {"use_reentrant": False}
+
+# 创建模型后，启用 checkpointing 时传入配置。model 指 VLM 或分类模型。
+model.gradient_checkpointing_enable(
+    gradient_checkpointing_kwargs=dict(GRADIENT_CHECKPOINTING_KWARGS)
+)
+```
+
+**实验数据**（内部数据供参考）
+
+两项改动一起启用后，训练通过了原先失败的窗口，梯度未再出现 NaN，loss 回到预期范围，attention kernel 也未再报 OOM。离线单测确认两种模型都启用了非重入 checkpointing。
+
+**适用场景**：固定步重复出现非有限梯度时，按 [05 章第 7 项](05_Training_Efficiency_Monitoring_cn.md) 保留现场，检查 checkpointing 模式和共享权重。遇到 OOM 时，先按 [04 章第 2 项](04_Distributed_Training_Parallelism_and_Optimization_cn.md) 判断状态显存是否足够，再用 [05 章的显存排查步骤](05_Training_Efficiency_Monitoring_cn.md#gpu-oom) 定位失败的申请。

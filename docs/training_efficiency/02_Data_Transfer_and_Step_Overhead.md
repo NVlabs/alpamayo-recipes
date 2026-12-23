@@ -210,7 +210,7 @@ Notes:
 - The original 4-node metric-packing experiment showed no clear benefit. Fewer ranks, less frequent metric aggregation or existing communication batching may leave limited room for improvement. Confirm that metric communication actually causes step-end synchronization waits.
 - `All-gather` is a choice made by this implementation. If only rank 0 writes logs, `gather` can collect the detailed rows there. When only aggregate values are needed, use `reduce` as appropriate for the statistic; every rank need not receive the full table.
 
-**Use when**: several small collectives for per-step logging and monitoring cause post-update synchronization waits that grow with rank count. Following [chapter 05](05_Efficiency_Measurement.md), compare `wall clock` and `iteration time` over the same window (item 2), use `arrival` and forward/backward timings to distinguish data waits from computation costs (items 1 and 3), then use the profiler to confirm metric communication and GPU-to-CPU synchronization at step end (item 10).
+**Use when**: several small collectives for per-step logging and monitoring cause post-update synchronization waits that grow with rank count. Following [chapter 05](05_Training_Efficiency_Monitoring.md), compare `wall clock` and `iteration time` over the same window (item 2), use `arrival` and forward/backward timings to distinguish data waits from computation costs (items 1 and 3), then use the profiler to confirm metric communication and GPU-to-CPU synchronization at step end (item 10).
 
 #### Further optimization: include the stop signal in the same row
 
