@@ -65,7 +65,7 @@ Notes:
 
 - Peak NVML memory fell by about 45.7 GiB. A separate memory breakdown attributed about 38 GiB to allocator cache and fragmentation and at least 6.32 GiB to the head output.
 
-**When to use** Non-expert SFT with few supervised positions and downstream code that can consume compact logits. If memory limits batch size, check the memory trace in [chapter 05, item 10](05_Training_Efficiency_Monitoring.md) to see whether the `lm_head` output is a major allocation.
+**When to use** Non-expert SFT with few supervised positions and downstream code that can consume compact logits. If memory limits batch size, check the memory trace in [chapter 05, item 10](05_Efficiency_Measurement.md) to see whether the `lm_head` output is a major allocation.
 
 ---
 
@@ -75,7 +75,7 @@ Notes:
 
 ![Two-row schematic of one transformer block's kernel stream. Eager: twelve separately launched kernels with small element-wise kernels (orange) between the matmul and attention kernels (blue). Compiled: the same matmuls with the small kernels fused into six blue kernels. The right side shows the measured one-node pair: 1.580 → 1.175 s per step, 29.5 → 26.4 GiB peak.](assets/03_compiling_the_transformer_blocks_fused_kernels_fewer_launche.png)
 
-Alongside large matrix multiplications, a transformer has many small operations such as normalization, activations and residual adds. In eager execution, these often launch separate GPU kernels, repeatedly read and write GPU memory, and consume CPU time issuing launches. These costs are especially visible at small per-GPU batch sizes and can produce **high device utilization but low MFU** (see [item 5 of chapter 05](05_Training_Efficiency_Monitoring.md)).
+Alongside large matrix multiplications, a transformer has many small operations such as normalization, activations and residual adds. In eager execution, these often launch separate GPU kernels, repeatedly read and write GPU memory, and consume CPU time issuing launches. These costs are especially visible at small per-GPU batch sizes and can produce **high device utilization but low MFU** (see [item 5 of chapter 05](05_Efficiency_Measurement.md)).
 
 `torch.compile` can fuse small operations, reducing kernel launches and memory traffic for intermediate tensors, and can also optimize backward computation. The code must be capturable: data-dependent Python branches, reading tensor values and changing input shapes can cause compilation failures, fallback or recompilation. `dynamic=True` can help with variable input lengths, but recompilation logs still need checking.
 
@@ -120,7 +120,7 @@ Notes:
 - Compilation adds startup overhead on the first run and whenever recompilation is needed. Longer training runs are more likely to offset this cost; evaluate startup time alongside steady-state step time.
 - Compare eager and compiled execution on one node with the attention kernel held fixed, check recompilation logs, then scale to multiple nodes.
 
-**When to use** Device utilization is high, MFU is low, and a profiler trace shows many short kernels and launch gaps. See [chapter 05, items 5 and 10](05_Training_Efficiency_Monitoring.md). Keep the attention backend fixed, measure steady-state wall clock as in item 2, and record compilation startup time separately.
+**When to use** Device utilization is high, MFU is low, and a profiler trace shows many short kernels and launch gaps. See [chapter 05, items 5 and 10](05_Efficiency_Measurement.md). Keep the attention backend fixed, measure steady-state wall clock as in item 2, and record compilation startup time separately.
 
 ---
 
@@ -152,7 +152,7 @@ Configuration: 32B model, 32 H100 nodes, TP4 / FSDP4, fp32 master weights; timin
 | Metric | Baseline | Bundle + cuDNN attention | Change |
 |---|---:|---:|---:|
 | `iteration time` | 5.60 s | 3.30 s | 1.70× speedup |
-| OFU (see [item 5 of chapter 05](05_Training_Efficiency_Monitoring.md)) | 17.3% | 24.8% | +7.5 percentage points |
+| OFU (see [item 5 of chapter 05](05_Efficiency_Measurement.md)) | 17.3% | 24.8% | +7.5 percentage points |
 
 Notes:
 
@@ -160,7 +160,7 @@ Notes:
 - A 10,000-step validation run with the 2B production recipe kept loss and trajectory-error differences within tolerance of the unpatched baseline.
 - Forward and backward were also checked against the original implementation: the language model is bitwise identical at fp32, and vision differences are within floating-point noise.
 
-**When to use** Step timings and profiling point to Python or launch overhead in the forward, and compiler logs show that variable lengths or data-dependent branches interfere with graph capture. See [chapter 05, items 3 and 10](05_Training_Efficiency_Monitoring.md). After the change, compare startup time and steady-state wall clock.
+**When to use** Step timings and profiling point to Python or launch overhead in the forward, and compiler logs show that variable lengths or data-dependent branches interfere with graph capture. See [chapter 05, items 3 and 10](05_Efficiency_Measurement.md). After the change, compare startup time and steady-state wall clock.
 
 ---
 
@@ -212,7 +212,7 @@ batch = data_packer.sft_collate_fn(raw_batch, computed_max_len=max_len)
 
 The S2 experiment reported input slot counts. It did not measure how changing the fixed length alone affected step time.
 
-**Use when** fixed padding is already enabled and the longest observed sample is substantially shorter than the configured length. If compiler logs show that varying sequence lengths trigger recompilation, try a fixed length. Measure steady-state wall clock as in [chapter 05, item 2](05_Training_Efficiency_Monitoring.md) and record startup time separately to see whether the saved compile time offsets the extra padding cost.
+**Use when** fixed padding is already enabled and the longest observed sample is substantially shorter than the configured length. If compiler logs show that varying sequence lengths trigger recompilation, try a fixed length. Measure steady-state wall clock as in [chapter 05, item 2](05_Efficiency_Measurement.md) and record startup time separately to see whether the saved compile time offsets the extra padding cost.
 
 ---
 
@@ -257,7 +257,7 @@ Notes:
 - The main gain was in startup time. On one node, mean wall clock from step 20 to the last logged step went from 1.179 to 1.167 s/step, a difference the original experiment treated as noise.
 - One graph is not a universal target. Inputs with genuinely different execution semantics may need separate graphs; remove unnecessary variants rather than necessary guards.
 
-**Use when** the first steps after launch or resume are unusually slow, or steady-state training has occasional slow steps. Time startup separately for each segment, for example from its first log line to its 20th training step. For steady state, check wall clock and per-step `iteration time` as described in [chapter 05, items 2 and 6](05_Training_Efficiency_Monitoring.md). Match slow-step timestamps to the corresponding rank's `recompiles` logs to check whether a failed guard triggered recompilation.
+**Use when** the first steps after launch or resume are unusually slow, or steady-state training has occasional slow steps. Time startup separately for each segment, for example from its first log line to its 20th training step. For steady state, check wall clock and per-step `iteration time` as described in [chapter 05, items 2 and 6](05_Efficiency_Measurement.md). Match slow-step timestamps to the corresponding rank's `recompiles` logs to check whether a failed guard triggered recompilation.
 
 ---
 
@@ -315,7 +315,7 @@ Both runs in each pair used compilation on PyTorch 2.8, four 8-GPU nodes, 1,000 
 
 The dense-mask path used cuDNN SDPA with dynamic padding aligned to 128 tokens. The variable-length path used FA2 with dynamic padding aligned to 8 tokens. The timings reflect the combined effect of switching paths.
 
-**Use when** sequence lengths vary widely and per-rank telemetry shows normal arrival times but high forward time. See [chapter 05, items 1 and 3](05_Training_Efficiency_Monitoring.md). Use the profiler to verify that attention or mask construction accounts for a substantial share and identify the kernel that actually ran. See [chapter 05, item 10](05_Training_Efficiency_Monitoring.md). If the varlen interface supports the model's attention rules, verify numerical agreement as in [chapter 06, item 1](06_Optimization_Validation.md).
+**Use when** sequence lengths vary widely and per-rank telemetry shows normal arrival times but high forward time. See [chapter 05, items 1 and 3](05_Efficiency_Measurement.md). Use the profiler to verify that attention or mask construction accounts for a substantial share and identify the kernel that actually ran. See [chapter 05, item 10](05_Efficiency_Measurement.md). If the varlen interface supports the model's attention rules, verify numerical agreement as in [chapter 06, item 1](06_Optimization_Validation.md).
 
 ---
 
@@ -356,4 +356,4 @@ model.gradient_checkpointing_enable(
 
 With both changes enabled, training passed the previously failing window. Gradients stayed finite, loss returned to the expected range, and the attention kernel ran without another OOM. Offline unit tests confirmed that both model types used non-reentrant checkpointing.
 
-**Use when** Non-finite gradients recur at fixed steps. Capture the failure as in [chapter 05, item 7](05_Training_Efficiency_Monitoring.md), then check checkpointing mode and shared weights. For an OOM, first check state memory as in [chapter 04, item 2](04_Distributed_Training_Parallelism_and_Optimization.md). Then follow the [GPU memory diagnosis in chapter 05](05_Training_Efficiency_Monitoring.md#gpu-oom) to locate the failed allocation.
+**Use when** Non-finite gradients recur at fixed steps. Capture the failure as in [chapter 05, item 7](05_Efficiency_Measurement.md), then check checkpointing mode and shared weights. For an OOM, first check state memory as in [chapter 04, item 2](04_Distributed_Training_Parallelism_and_Optimization.md). Then follow the [GPU memory diagnosis in chapter 05](05_Efficiency_Measurement.md#gpu-oom) to locate the failed allocation.

@@ -8,9 +8,9 @@
 4. TP 训练正确性：同步复制参数的梯度
 5. FSDP `dp_shard=1` 时减少 wrapper 开销
 
-**在选并行配置时**，先按第 2 项估算每卡状态显存，筛出能放下的配置，再按第 1 项固定 global batch，比每 GPU 吞吐和 GPU-hour。计时与成本口径见 [05 章第 2、4 项](05_Training_Efficiency_Monitoring_cn.md)。
+**在选并行配置时**，先按第 2 项估算每卡状态显存，筛出能放下的配置，再按第 1 项固定 global batch，比每 GPU 吞吐和 GPU-hour。计时与成本口径见 [05 章第 2、4 项](05_Efficiency_Measurement_cn.md)。
 
-**已有配置需要排查时**，先用 [05 章第 1、3、10 项](05_Training_Efficiency_Monitoring_cn.md) 分清数据等待、计算和通信。反向算完还在等梯度通信，看第 3 项的 ZeRO-2 案例。TP 组内的权重副本逐渐不同，看第 4 项。FSDP 分片组只有一个 rank，且参数管理在 profile 中占时，看第 5 项的实验。遇到 OOM 时，先用第 2 项确认状态能否放下，再按 [05 章的显存排查](05_Training_Efficiency_Monitoring_cn.md#gpu-oom)检查显存分配。
+**已有配置需要排查时**，先用 [05 章第 1、3、10 项](05_Efficiency_Measurement_cn.md) 分清数据等待、计算和通信。反向算完还在等梯度通信，看第 3 项的 ZeRO-2 案例。TP 组内的权重副本逐渐不同，看第 4 项。FSDP 分片组只有一个 rank，且参数管理在 profile 中占时，看第 5 项的实验。遇到 OOM 时，先用第 2 项确认状态能否放下，再按 [05 章的显存排查](05_Efficiency_Measurement_cn.md#11-gpu-%E6%98%BE%E5%AD%98%E6%8E%92%E6%9F%A5%E5%8C%BA%E5%88%86-allocatedreserved-%E5%92%8C%E8%AE%BE%E5%A4%87%E6%80%BB%E7%94%A8%E9%87%8F)检查显存分配。
 
 ---
 
@@ -50,7 +50,7 @@ TP、FSDP、DDP 是分布式训练的并行方法；并行配置则指定这些�
 
 TP1 × FSDP16 用约 2.7 倍的时间处理 4 倍样本，说明它在这组测试中更高效。这个结果用于筛选候选配置；两组的每步样本数不同，最终训练成本仍需在相同 global batch 下、比较其 GPU hour的收益。
 
-**适用场景**：更换模型、输入长度或冻结策略后，或已有多种配置能跑但训练成本偏高时。先按第 2 项筛选，再固定 global batch，按 [05 章第 2、4 项](05_Training_Efficiency_Monitoring_cn.md) 用稳态 `wall clock` 均值比较 GPU-hour。
+**适用场景**：更换模型、输入长度或冻结策略后，或已有多种配置能跑但训练成本偏高时。先按第 2 项筛选，再固定 global batch，按 [05 章第 2、4 项](05_Efficiency_Measurement_cn.md) 用稳态 `wall clock` 均值比较 GPU-hour。
 
 ---
 
@@ -104,7 +104,7 @@ if state_gib >= gpu_capacity_gib:
 - FSDP16 的理论状态约 35 GiB，实测峰值还包含激活和其他运行开销，因此高于状态估算；实际峰值受 batch、序列长度、checkpointing 和实现方式影响。FSDP16 实验还叠加了前向显存优化，不能把结果仅归因于分片数变化。
 - 能放下不等于最省 GPU-hour，最终按第 1 项比较可行配置。
 
-**适用场景**：选择 FSDP 分片规模，或遇到首次 optimizer step OOM 时。先估算每卡状态显存，再跑实际训练步，按 [05 章第 10 项](05_Training_Efficiency_Monitoring_cn.md) 查看显存峰值。状态估算能放下、实跑仍 OOM 时，按 [05 章的显存排查](05_Training_Efficiency_Monitoring_cn.md#gpu-oom)定位失败的显存申请。
+**适用场景**：选择 FSDP 分片规模，或遇到首次 optimizer step OOM 时。先估算每卡状态显存，再跑实际训练步，按 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 查看显存峰值。状态估算能放下、实跑仍 OOM 时，按 [05 章的显存排查](05_Efficiency_Measurement_cn.md#11-gpu-%E6%98%BE%E5%AD%98%E6%8E%92%E6%9F%A5%E5%8C%BA%E5%88%86-allocatedreserved-%E5%92%8C%E8%AE%BE%E5%A4%87%E6%80%BB%E7%94%A8%E9%87%8F)定位失败的显存申请。
 
 ---
 
@@ -118,7 +118,7 @@ if state_gib >= gpu_capacity_gib:
 
 **排查与处理**
 
-1. 按 [05 章第 3、10 项](05_Training_Efficiency_Monitoring_cn.md) 定位反向和梯度通信的耗时，再看 GPU 时间线上梯度通信 kernel 和反向计算是否同时运行。
+1. 按 [05 章第 3、10 项](05_Efficiency_Measurement_cn.md) 定位反向和梯度通信的耗时，再看 GPU 时间线上梯度通信 kernel 和反向计算是否同时运行。
 2. 若 ZeRO-2 已开启 `overlap_comm` 仍无重叠，查当前 DeepSpeed 版本和通信日志。在这个案例里，recipe 升级了 DeepSpeed，纳入上游[通信缓冲区生命周期修复](https://github.com/deepspeedai/DeepSpeed/pull/7965)，也移除了 `comms_logger`。具体配置见 [Alpamayo-1.5 SFT recipe PR #24](https://github.com/NVlabs/alpamayo-recipes/pull/24)。
 3. 改后固定模型、数据和并行配置，用 profiler 确认重叠是否恢复，再测 step 耗时，并检查 loss 和梯度。
 
@@ -136,7 +136,7 @@ Alpamayo-1.5 SFT，运行 20 步 benchmark，统计 step 5–15 的平均耗时�
 
 - 数据来自短 benchmark，计时口径未明确为端到端 `wall clock`。
 
-**适用场景**：数据到达正常，而 [05 章第 3 项](05_Training_Efficiency_Monitoring_cn.md) 的分解指向反向耗时偏高，且 profiler 显示梯度通信有明显的尾部等待。
+**适用场景**：数据到达正常，而 [05 章第 3 项](05_Efficiency_Measurement_cn.md) 的分解指向反向耗时偏高，且 profiler 显示梯度通信有明显的尾部等待。
 
 ---
 
@@ -193,7 +193,7 @@ def sync_tp_replicated_grads(model_parts, tp_mesh):
 
 图左来自生产任务，直接比较权重的相对 L2 差。表中来自 1,500 步复测，比较的是权重副本的范数。
 
-**适用场景**：TP 大于 1，且组内有复制参数。若范数差持续增长，先检查梯度归约是否覆盖这些副本，再从一致的权重出发复测实际的权重差和梯度差。若要量通信开销，按 [05 章第 10 项](05_Training_Efficiency_Monitoring_cn.md) 用 profiler 查看裁剪前的 all-reduce。
+**适用场景**：TP 大于 1，且组内有复制参数。若范数差持续增长，先检查梯度归约是否覆盖这些副本，再从一致的权重出发复测实际的权重差和梯度差。若要量通信开销，按 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 用 profiler 查看裁剪前的 all-reduce。
 
 ---
 
@@ -269,4 +269,4 @@ def unshard_with_resident_copies(group, orig_unshard, async_op=False):
 - **先合并包装单元**：用 step 21–1,000 的日志时间戳计算端到端均值。该轮仍有多秒的数据等待，缩短参数准备只带来 **1.7%** 的整步收益，峰值显存增加 **8.5 GiB**。
 - **再跨步复用副本**：两边都使用已分组的布局和更新后的 dataloader。每步取最后收到 batch 的 rank 在 batch 到达后的 `fwd_bwd_time_s`，再取中位数。这个指标下降 **5.5%**，峰值显存比该组对照低 **2.2 GiB**。端到端收益需用 `wall clock` 单独衡量。
 
-**适用场景**：`dp_shard=1`，例如冻结大 backbone、只训练小 head，且每步计算较短。按 [05 章第 1、10 项](05_Training_Efficiency_Monitoring_cn.md) 先看 `arrival`，再查 CPU trace 中 FSDP hook、权重拷贝和副本重建是否占时。在确认有显存余量后，按 [05 章第 2 项](05_Training_Efficiency_Monitoring_cn.md) 对比全步 `wall clock` 均值，同时记录设备显存峰值和 `arrival`。如果局部耗时下降但数据等待上升，先看整体一步到底省了多少。
+**适用场景**：`dp_shard=1`，例如冻结大 backbone、只训练小 head，且每步计算较短。按 [05 章第 1、10 项](05_Efficiency_Measurement_cn.md) 先看 `arrival`，再查 CPU trace 中 FSDP hook、权重拷贝和副本重建是否占时。在确认有显存余量后，按 [05 章第 2 项](05_Efficiency_Measurement_cn.md) 对比全步 `wall clock` 均值，同时记录设备显存峰值和 `arrival`。如果局部耗时下降但数据等待上升，先看整体一步到底省了多少。

@@ -50,7 +50,7 @@ For a change to one operation, compare local timings with a microbenchmark, then
 
 1. **Measure the operation.** Compare both versions on the same inputs. For dataloader changes, repeat with the production worker count to check for contention.
 2. **Measure full steps.** Keep data, configuration, and timing consistent except for the change under test. Run the pair close together on the same nodes where possible. A single node can run a full training A/B test. Repeat at the target scale for changes that affect cross-node communication or may behave differently at scale.
-3. **Compare metrics.** Report mean `wall clock` across all measured steps and the metric the change targets. For data loading, use `arrival` p95 and the `severe stall` rate. For compute, use forward/backward time. For memory, use peak GPU memory under the same workload. Repeat if the difference is close to run-to-run variation. See [Chapter 05](05_Training_Efficiency_Monitoring.md).
+3. **Compare metrics.** Report mean `wall clock` across all measured steps and the metric the change targets. For data loading, use `arrival` p95 and the `severe stall` rate. For compute, use forward/backward time. For memory, use peak GPU memory under the same workload. Repeat if the difference is close to run-to-run variation. See [Chapter 05](05_Efficiency_Measurement.md).
 
 **Experiment data** (internal data, for reference)
 

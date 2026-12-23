@@ -2,9 +2,9 @@
 
 ## Summary
 
-**When choosing a parallel configuration**, estimate per-GPU model state with item 2 to shortlist configurations that fit. Then hold global batch fixed and compare per-GPU throughput and GPU-hours as in item 1. See [chapter 05, items 2 and 4](05_Training_Efficiency_Monitoring.md) for timing and cost metrics.
+**When choosing a parallel configuration**, estimate per-GPU model state with item 2 to shortlist configurations that fit. Then hold global batch fixed and compare per-GPU throughput and GPU-hours as in item 1. See [chapter 05, items 2 and 4](05_Efficiency_Measurement.md) for timing and cost metrics.
 
-**When troubleshooting a configuration**, separate data waits, computation and communication using [chapter 05, items 1, 3 and 10](05_Training_Efficiency_Monitoring.md). If gradient communication still runs after backward compute finishes, start with the ZeRO-2 example in item 3. For weight copies drifting across TP ranks, see item 4. If a one-rank FSDP shard group spends time on parameter management, see the experiment in item 5. For an out-of-memory error, check state memory with item 2, then inspect allocations as in [GPU memory diagnosis in chapter 05](05_Training_Efficiency_Monitoring.md#gpu-oom).
+**When troubleshooting a configuration**, separate data waits, computation and communication using [chapter 05, items 1, 3 and 10](05_Efficiency_Measurement.md). If gradient communication still runs after backward compute finishes, start with the ZeRO-2 example in item 3. For weight copies drifting across TP ranks, see item 4. If a one-rank FSDP shard group spends time on parameter management, see the experiment in item 5. For an out-of-memory error, check state memory with item 2, then inspect allocations as in [GPU memory diagnosis in chapter 05](05_Efficiency_Measurement.md#gpu-oom).
 
 1. Distributed training parallel methods and configuration selection
 2. Estimate memory requirements to choose the FSDP shard size
@@ -50,7 +50,7 @@ Use the memory bottleneck to shortlist candidates, then measure to choose a comb
 
 TP1 × FSDP16 processes four times as many samples in about 2.7 times the time, making it more efficient in this test. This result helps shortlist configurations; since samples per step differ, compare GPU-hour savings at the same global batch to assess final training cost.
 
-**When to use** The model, input length or freezing strategy changes, or several configurations fit but training is expensive. Shortlist with item 2, then hold global batch fixed and compare GPU-hours using mean steady-state wall clock. See [chapter 05, items 2 and 4](05_Training_Efficiency_Monitoring.md).
+**When to use** The model, input length or freezing strategy changes, or several configurations fit but training is expensive. Shortlist with item 2, then hold global batch fixed and compare GPU-hours using mean steady-state wall clock. See [chapter 05, items 2 and 4](05_Efficiency_Measurement.md).
 
 ---
 
@@ -104,7 +104,7 @@ Notes:
 - The FSDP16 state estimate is about 35 GiB; the measured peak also includes activations and other runtime allocations, so it exceeds the state estimate. Actual peaks depend on batch size, sequence length, checkpointing and implementation. The FSDP16 experiment also used forward-pass memory optimizations, so the result cannot be attributed solely to the shard-count change.
 - Fitting in memory does not establish the lowest GPU-hour cost; compare feasible configurations as described in item 1.
 
-**When to use** Choosing the FSDP shard size or investigating an out-of-memory error on the first optimizer step. Estimate state memory per GPU first, then run training steps and inspect peak memory as in [chapter 05, item 10](05_Training_Efficiency_Monitoring.md). If the state estimate fits and the run still fails, find the failed allocation as in [GPU memory diagnosis in chapter 05](05_Training_Efficiency_Monitoring.md#gpu-oom).
+**When to use** Choosing the FSDP shard size or investigating an out-of-memory error on the first optimizer step. Estimate state memory per GPU first, then run training steps and inspect peak memory as in [chapter 05, item 10](05_Efficiency_Measurement.md). If the state estimate fits and the run still fails, find the failed allocation as in [GPU memory diagnosis in chapter 05](05_Efficiency_Measurement.md#gpu-oom).
 
 ---
 
@@ -118,7 +118,7 @@ This Alpamayo-1.5 SFT recipe uses **DeepSpeed ZeRO-2**, which shards gradients a
 
 **Diagnosis and fix**
 
-1. Use [chapter 05, items 3 and 10](05_Training_Efficiency_Monitoring.md) to locate time spent in backward and gradient communication. Check whether gradient communication kernels run at the same time as backward compute on the GPU timeline.
+1. Use [chapter 05, items 3 and 10](05_Efficiency_Measurement.md) to locate time spent in backward and gradient communication. Check whether gradient communication kernels run at the same time as backward compute on the GPU timeline.
 2. If ZeRO-2 has `overlap_comm` enabled and there is still no overlap, check the DeepSpeed version and communication logging. In this case, the recipe upgraded DeepSpeed to pick up the upstream [communication buffer lifetime fix](https://github.com/deepspeedai/DeepSpeed/pull/7965) and removed `comms_logger`. See [Alpamayo-1.5 SFT recipe PR #24](https://github.com/NVlabs/alpamayo-recipes/pull/24) for the configuration changes.
 3. Keep the model, data and parallel configuration fixed when rerunning. Check that overlap appears in the trace, measure step time, and check loss and gradients.
 
@@ -136,7 +136,7 @@ Notes:
 
 - The data comes from a short benchmark whose timer is not specified as end-to-end wall clock.
 
-**When to use** Data arrives on time, [the step breakdown in chapter 05, item 3](05_Training_Efficiency_Monitoring.md) points to a slow backward pass, and the profiler shows a substantial gradient communication tail.
+**When to use** Data arrives on time, [the step breakdown in chapter 05, item 3](05_Efficiency_Measurement.md) points to a slow backward pass, and the profiler shows a substantial gradient communication tail.
 
 ---
 
@@ -193,7 +193,7 @@ def sync_tp_replicated_grads(model_parts, tp_mesh):
 
 The left panel reports the relative L2 difference between weights in a production run. The table reports the spread of replica norms in the 1,500-step reproduction.
 
-**Use when** TP degree exceeds one and the group has replicated parameters. If their norm spread keeps growing, check whether the gradient reductions cover these copies, then start from matching weights and compare actual weight and gradient differences. Use the profiler in [chapter 05, item 10](05_Training_Efficiency_Monitoring.md) to measure communication from the all-reduces before clipping.
+**Use when** TP degree exceeds one and the group has replicated parameters. If their norm spread keeps growing, check whether the gradient reductions cover these copies, then start from matching weights and compare actual weight and gradient differences. Use the profiler in [chapter 05, item 10](05_Efficiency_Measurement.md) to measure communication from the all-reduces before clipping.
 
 ---
 
@@ -269,4 +269,4 @@ def unshard_with_resident_copies(group, orig_unshard, async_op=False):
 - **Group wrapper units first.** Mean end-to-end step time uses log timestamps over steps 21–1,000. Multi-second data waits persisted, limiting the step-time reduction to **1.7%**, while peak device memory rose by **8.5 GiB**.
 - **Then reuse copies across steps.** Both runs used the grouped layout and the updated dataloader. For each step, take the `fwd_bwd_time_s` on the last rank to receive its batch, then report the median across steps. This metric fell by **5.5%** and peak device memory fell by **2.2 GiB** against this pair's baseline. Use wall clock to measure any end-to-end gain separately.
 
-**Use when** `dp_shard=1` and compute per step is short, as when training a small head on a frozen backbone. Check `arrival` first, then use a CPU trace to see whether FSDP hooks, weight copies and rebuilding copies are expensive. See [chapter 05, items 1 and 10](05_Training_Efficiency_Monitoring.md). If there is memory headroom, compare mean whole-step wall clock using [chapter 05, item 2](05_Training_Efficiency_Monitoring.md), and record peak device memory and `arrival`. If the local work gets faster and data waits increase, use whole-step time to judge the gain.
+**Use when** `dp_shard=1` and compute per step is short, as when training a small head on a frozen backbone. Check `arrival` first, then use a CPU trace to see whether FSDP hooks, weight copies and rebuilding copies are expensive. See [chapter 05, items 1 and 10](05_Efficiency_Measurement.md). If there is memory headroom, compare mean whole-step wall clock using [chapter 05, item 2](05_Efficiency_Measurement.md), and record peak device memory and `arrival`. If the local work gets faster and data waits increase, use whole-step time to judge the gain.

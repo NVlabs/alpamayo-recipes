@@ -210,7 +210,7 @@ rows = all_gather_metric_rows(local_row, dp_group)
 - 仅合并日志指标的原实验在 4 节点上未显示明确收益。rank 较少、指标汇总频率较低，或已有通信合并时，优化空间可能有限；应确认指标通信确实造成了 step 收尾等待开销。
 - `all-gather` 是本例的实现选择。若只有 rank 0 记录日志，明细可用 `gather` 收集到 rank 0；仅需汇总值时，可按统计要求使用 `reduce`，无需让每个 rank 都拿到完整指标表。
 
-**适用场景**:每步日志与监控的多次小 collective 造成参数更新后的同步等待，且等待随 rank 数增长。可按 [05 章](05_Training_Efficiency_Monitoring_cn.md) 定位：先比较同一窗口的 `wall clock` 与 `iteration time` 差值（第 2 项），结合 `arrival`、forward/backward 区分数据等待与计算开销（第 1、3 项），再用 profiler 确认 step 收尾的指标通信与 GPU→CPU 同步耗时（第 10 项）。
+**适用场景**:每步日志与监控的多次小 collective 造成参数更新后的同步等待，且等待随 rank 数增长。可按 [05 章](05_Efficiency_Measurement_cn.md) 定位：先比较同一窗口的 `wall clock` 与 `iteration time` 差值（第 2 项），结合 `arrival`、forward/backward 区分数据等待与计算开销（第 1、3 项），再用 profiler 确认 step 收尾的指标通信与 GPU→CPU 同步耗时（第 10 项）。
 
 #### 延伸优化：将 stop-signal 一起打包
 

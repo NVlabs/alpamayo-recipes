@@ -30,7 +30,7 @@
 | 每个训练 step 都有固定的额外开销 | 各训练 step 的 `wall clock` 均值与中位数接近（没有长尾），但都高于对照配置：每个训练 step 都稳定地多花一段时间 | `forward`、`backward`、`host residual` (详见第 3 项;细到算子见第 10 项) |
 | GPU 利用率接近 100%，但吞吐偏低 | 设备利用率（`sm%`）接近 100%，但 `OFU` 很低、功耗接近空闲 | `MFU`、`HFU`、`OFU`、`HFU / OFU`、功耗;不看设备利用率(`sm%`) (详见第 5 项) |
 | 汇报的数字与实际 GPU-hour 账单不一致 | 日志里的 `iteration time` 低于真实 `wall clock`；或用中位数估算的成本，低于实际 `GPU-hour` 账单 | 真实 `wall clock / step`、`GPU-hour`(用均值),对照 `iteration time` (详见第 2、4 项) |
-| GPU 显存 OOM | PyTorch 或 CUDA kernel 报显存申请失败 | 在报错的 rank 同时看 `allocated`、`reserved` 和设备总用量，见 [第 11 项](#gpu-oom) |
+| GPU 显存 OOM | PyTorch 或 CUDA kernel 报显存申请失败 | 在报错的 rank 同时看 `allocated`、`reserved` 和设备总用量，见 [第 11 项](#11-gpu-%E6%98%BE%E5%AD%98%E6%8E%92%E6%9F%A5%E5%8C%BA%E5%88%86-allocatedreserved-%E5%92%8C%E8%AE%BE%E5%A4%87%E6%80%BB%E7%94%A8%E9%87%8F) |
 
 ---
 
