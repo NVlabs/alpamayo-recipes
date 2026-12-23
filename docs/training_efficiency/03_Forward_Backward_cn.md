@@ -1,11 +1,16 @@
 # 03 前向反向
 
 ## Summary
+
 优化项持续更新:
 
 1. 只在被监督位置算 logits: 减少词表投影的显存占用
 2. 用 `torch.compile` 编译 transformer block: 融合 kernel,减少 launch
 3. 使用 compile bundle: 适配变长输入，支持模型编译
+4. 输入长度优化：缩短固定 padding，减少无效 token 计算
+5. 排查 `torch.compile` 重编译，缩短启动和重启时间
+6. 变长 attention：跳过 padding 计算
+7. 反向重算与显存分配：修复梯度 NaN 和 GPU OOM
 
 ---
 
@@ -23,27 +28,27 @@ SFT 训练时，所有 token 都要经过 transformer，得到各自的隐藏表
 
 **实现**:
 
-改动前：
+改动前（以有监督位置的 batch 为例）：
 ```python
+mask = labels[:, 1:] != IGNORE_INDEX  # 位置 t 预测 token t+1
 logits = lm_head(hidden)                              # [B, L, V],7+ GiB
 loss = F.cross_entropy(logits[:, :-1][mask], labels[:, 1:][mask])
 ```
 
 改动后（示意）：
 ```python
+# 原实现通过 lm_head 的 forward pre-hook 选行，用 torch.compiler.disable 保持 eager
+# TP 沿隐藏维度切分时，先在 TP 组内聚合隐藏维度再选本 rank 的行
 mask = labels[:, 1:] != IGNORE_INDEX                  # 位置 t 预测 token t+1
 rows = hidden[:, :-1][mask]                           # [N, H],只取被监督的行
 supervised_logits = lm_head(rows)                     # [N, V]
-loss = F.cross_entropy(supervised_logits, labels[:, 1:][mask])
+targets = labels[:, 1:][mask]
+# 示例合并写一个 loss。原实现的各个 loss 项共用这份紧凑 logits
+if targets.numel():
+    loss = F.cross_entropy(supervised_logits, targets)
+else:
+    loss = supervised_logits.sum() * 0.0  # 保留计算图，分布式 hook 仍可触发
 ```
-
-几个让改动保持局部的细节：
-
-- 选行挂在 head 的 forward pre-hook 上，外层 model 调用和 sharding 边界都不变；
-- 分片（sharded）的输入先转成 replicated 再做数据相关的 gather；
-- 所有 loss 项（trajectory token、其它监督 token）都从同一份紧凑 logits 算；
-- 选行逻辑放在 `torch.compiler.disable` 下，block 级编译照常进行，gather 和 head 保持 eager；
-- 某个 loss 类别在本 batch 没有 target 时，返回一个“与计算图相连的 0”，保证分布式 hook 仍会触发。
 
 **实验数据**:(内部数据供参考)
 
@@ -58,9 +63,9 @@ loss = F.cross_entropy(supervised_logits, labels[:, 1:][mask])
 
 说明:
 
-- 设备显存降低的 45.7 GiB 并不只是“一个 7 GiB 张量”的功劳：拆解后，约 38 GiB 是变长稠密 logits 造成的 allocator cache 与碎片，至少 6.32 GiB 是 head 输出本身。
+- NVML 峰值下降约 45.7 GiB。另一次带显存拆解的复测中，约 38 GiB 来自 allocator cache 与碎片，至少 6.32 GiB 来自 head 输出本身。
 
-**适用场景**:只用部分位置的 logits 计算 loss、且不需要完整 `[B, L, V]` 输出的 SFT 训练。需要监督的位置越少，节省的投影和显存越多；本实现用于非 expert 的 SFT 路径，直接调用 head 的代码需适配紧凑输出。
+**适用场景**：只有少量位置参与 loss，且下游可用紧凑 logits 的非 expert SFT。显存限制 batch size 时，可按 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 看显存 trace，确认 `lm_head` 的输出是主要开销之一。
 
 ---
 
@@ -74,18 +79,29 @@ transformer 除了大矩阵乘法，还有 norm、激活、残差等许多小操
 
 `torch.compile` 可以把多个小操作融合，减少 kernel 启动和中间张量的显存读写，也能优化反向计算。前提是相关代码能被编译器捕获；数据相关的 Python 分支、读取张量值，以及输入形状变化，都可能导致编译失败、回退或重复编译。`dynamic=True` 可帮助处理变化的输入长度，但仍需检查重编译日志。
 
-这里采用**按 transformer block 编译**，控制每个编译区域的范围；内部实验中，直接编译整个模型 forward 反而使 `iteration time` 变为原来的约 1.45 倍。编译通常在首次执行时发生，因此要先做 warmup，让编译开销与稳态训练计时分开。
+这里按 **transformer block** 编译。原实验中，只包装各个 block 的 `forward` 方法，`iteration time` 约为包装整个 block 模块的 1.45 倍。编译通常在首次执行时发生，因此先用真实训练路径 warmup，再单独统计稳态耗时。
 
 **实现**:（示意）
 
 ```python
-# 每个 transformer block 单独编译;visual 与 language 两部分都要做
-for i, block in enumerate(model.layers):
-    model.layers[i] = torch.compile(block, fullgraph=True, dynamic=True)
+# compile bundle 打开后，分别包装语言和视觉的 block 模块
+vlm = model.core.vlm.model
+block_groups = [vlm.language_model.layers]
+if vlm.visual is not None:
+    block_groups.append(vlm.visual.blocks)
+for blocks in block_groups:
+    for name, block in blocks.named_children():
+        blocks.register_module(name, torch.compile(block, fullgraph=True, dynamic=True))
+# 生产实现还安装 checkpoint hook，保持编译前后的权重键兼容
 
-# 训练 step 1 之前跑一遍 warm-up,把 trace + codegen 的开销挪出逐 step 计时
-with torch.no_grad():
-    model(warmup_batch)
+# warmup 示例用于非 PP、非 sequence packing 路径，正式训练复用同一 batch
+# 各 rank 使用正式训练的 dtype、autocast 和 loss 路径
+# training_loss 表示训练中已有的 loss 计算函数
+model.train()
+with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+    warmup_loss = training_loss(model, warmup_batch)
+    warmup_loss.backward()
+model.zero_grad(set_to_none=True)  # 不执行 optimizer.step()
 ```
 
 编译后应检查 graph break 和重编译日志，确认目标 block 已成功编译。编译可能改变浮点运算顺序，loss 不一定与 eager 逐位一致，需要做数值一致性和模型质量验证（见 [06 章第 1 项](06_Optimization_Validation_cn.md)）。
@@ -95,15 +111,16 @@ with torch.no_grad():
 | 配置与计时口径 | eager | compiled | 变化 |
 |---|---:|---:|---:|
 | 2B co-training，1 节点（dp_shard 8），两组均用 FA3，真实 wall clock s/step | 1.580 | 1.175 | −26%（1.34 倍） |
-| 2B S2 b4，Alpamayo1，16 节点，campaign 口径：均值 s/step（括号内为无严重 stall 的 forward/backward 中位数） | 2.472 (1.524) | 2.281 (1.390) | −8%（−9%） |
+| 2B S2 b4，Alpamayo1，16 节点，campaign 口径：均值 s/step（括号内为排除 stall 后的 forward/backward 中位数） | 2.472 (1.524) | 2.281 (1.390) | −8%（−9%） |
 
 说明:
 
 - 收益在 launch / 带宽受限的场景最大（小的每卡 batch、小操作多、完整反向）；当大 matmul 或集合通信主导，或 backbone 冻结时，收益缩小到几个百分点。
+- 单节点对照的计时窗口不同：eager 为 step 20–500，compiled 为 step 20–50。
 - 编译会增加首次运行和重新编译时的启动开销，长时间训练更容易抵消这部分成本；评估时应同时考虑启动时间和稳态每步耗时。
 - 先在单节点上固定 attention kernel，对比 eager 与 compiled，并检查重编译日志，再扩展到多节点。
 
-**适用场景**:前向由大量小操作构成（相对 matmul）、训练步数远多于 warm-up 的代价（几千步而不是几百步）、shape 能被稳定下来。
+**适用场景**：按 [05 章第 5、10 项](05_Efficiency_Measurement_cn.md) 观察到设备利用率较高、MFU 偏低，且 profiler 显示许多短 kernel 和 launch 间隙。固定 attention 后端对比，按第 2 项量稳态 `wall clock`，另记编译启动耗时。
 
 ---
 
@@ -119,19 +136,14 @@ compile bundle 就是为此配套的一组改动：**把适合编译的计算整
 
 **实现**:（示意）
 
-```python
-# 两个开关必须同时打开:模块 wrap 与运行时 patch
-# patch 在 import 时缓存,所以开关要在 import 模型包之前读取
-cfg.train.compile = True
-cfg.custom.compile_bundle = True
-
-# 数据相关的部分显式留在编译区域之外
-@torch.compiler.disable
-def select_supervised_rows(hidden, labels):
-    ...
+```yaml
+# 启动器在导入模型包前读取 compile_bundle，因为 patch 在导入时缓存
+cosmos_rl:
+  train:
+    compile: true  # 编译 transformer block
+  custom:
+    compile_bundle: true  # 启用配套 patch 和 warmup
 ```
-
-`compile` 负责开启编译，bundle 负责配套适配，本实现需要两者同时开启。
 
 **实验数据**:(内部数据供参考)
 
@@ -148,4 +160,197 @@ def select_supervised_rows(hidden, labels):
 - 在 2B 生产配方上进行了 10,000 步验证，loss 和轨迹误差指标与未适配基线的差异均在容差内。
 - 前向和反向也与原始实现做了数值对比：fp32 下语言模型结果逐位一致，视觉部分的差异在浮点误差范围内。
 
-**适用场景**:前向包含大量小算子，Python 和 kernel launch 开销明显，且输入形状能被编译器有效处理。评估时应同时考虑 warmup 成本和稳态训练收益。
+**适用场景**：按 [05 章第 3、10 项](05_Efficiency_Measurement_cn.md) 定位到 forward 的 Python 或 launch 开销，且编译日志显示变长输入、数据相关分支等阻碍了图捕获。调整后同时比较启动耗时和稳态 `wall clock`。
+
+---
+
+## 4. 输入长度优化：缩短固定 padding，减少无效 token 计算
+
+**思路**:
+
+![输入长度优化：缩短固定 padding，减少无效 token 计算](assets/03_static_128_aligned_sequence_padding.png)
+
+S2 expert 的原训练配置在 collate 时把样本补到 6,144 token，让各个 batch 的序列长度保持一致。固定长度设得越大，短样本需要补的 token 就越多。
+
+先用实际训练的数据处理流程生成样本，统计 collate 补齐或截断前的 token 数。取实测最大值，向上取整到后端要求的对齐倍数。本例最长为 4,811 token，按 128 对齐后设为 4,864。
+
+**实现**（按原实验 Cosmos-RL 路径简化）
+
+```python
+# 1. 训练前统计 collate 前的样本长度，覆盖当前数据混合中的多个 batch
+# 更换数据混合、处理器、分辨率或 packing 规则后，重新统计长度并验证截断与模型质量
+# 样本长度差异较大时，也应比较动态 padding 或分桶方案
+observed_max_length = max(
+    len(sample["tokenized_data"]["input_ids"]) for sample in processed_samples
+)  # 本例为 4811
+alignment = 128  # 按实际后端选择对齐粒度
+fixed_length = ((observed_max_length + alignment - 1) // alignment) * alignment  # 4864
+
+# 2. 在构造 data_packer 前，同时配置目标长度和固定 padding 开关
+# 只设置 model_max_length 不会启用固定 padding
+# 固定长度输入可搭配 torch.compile(dynamic=True) 或 torch.compile(dynamic=False)
+cfg.cosmos_rl.policy.model_max_length = fixed_length
+cfg.data.train.data_packer.pad_to_fixed_length = True
+
+# 3. 启动器按上面的配置初始化 packer 后，trainer 处理当前 batch
+# raw_batch 包含已处理、尚未 collate 的样本
+# 开关打开时返回固定长度，关闭时返回当前 batch 的最长样本长度
+model_max_length = cfg.cosmos_rl.policy.model_max_length
+max_len = min(model_max_length, data_packer.sft_compute_max_len(raw_batch))
+
+# 4. collate 补齐短样本，过长样本从右侧截断
+# 当前 packer 会在截断涉及受监督 token 时抛出异常
+batch = data_packer.sft_collate_fn(raw_batch, computed_max_len=max_len)
+```
+
+**实验数据**:（内部数据供参考）
+
+| 配置 | 固定长度（token） | 实测最长样本（token） | 最长样本补齐量（token） | 每样本槽位变化 |
+|---|---:|---:|---:|---|
+| S2（仅训练 expert） | 4,864 | 4,811 | 53 | 从 6,144 降到 4,864，减少 1,280 个 |
+
+S2 实验只报告了输入槽位的变化，未单独测量调整固定长度后的 step 耗时。
+
+**适用场景**：已使用固定 padding，且实测最长样本明显短于设定长度。如果编译日志显示序列长度变化触发了重编译，也可试用固定长度。按 [05 章第 2 项](05_Efficiency_Measurement_cn.md) 量稳态 `wall clock`，另记启动耗时，判断减少的编译时间能否抵消额外 padding 的开销。
+
+---
+
+## 5. 排查 `torch.compile` 重编译，缩短启动和重启时间
+
+**思路**:
+
+![共享层图变体从 8 个减到 1 个，单节点启动耗时从 580 s 降到 280 s。](assets/03_compiling_a_shared_layer_once_guard_hygiene.png)
+
+开启 `torch.compile` 后，同一个函数可能被重复编译。编译器用 guard 检查当前调用能否复用已编译的图。比如，相同结构的层调用同一个函数，但函数里的分支依赖层编号，不同层就可能触发重编译。
+
+先读日志找出触发条件，再改对应的代码。本实验把依赖层编号的操作移出共享编译区，让无轨迹 batch 的占位输入与普通 batch 使用相同结构，并对触发 stride guard 的输入统一布局。
+
+**排查方法**（通过现有训练启动器运行）
+
+```bash
+# 1. 用原训练配置短跑，记录重编译日志
+TORCH_LOGS=recompiles python TRAIN_ENTRY.py --config CONFIG_PATH > compile.log 2>&1
+
+# 2. 找到重编译的函数和源码位置，再读后面的 guard failure 定位原因
+grep -n -A 6 'Recompiling function' compile.log
+
+# 3. 修改后用相同配置复测，按 rank 对照同一个函数的重编译次数
+# 同时检查启动耗时、稳态耗时，以及输出和梯度是否保持一致
+```
+
+参见 [PyTorch 重编译排查文档](https://docs.pytorch.org/docs/2.8/torch.compiler_troubleshooting.html#dealing-with-recompilations)。
+
+**实验数据**:（内部数据供参考）
+
+2B co-training，28 层共享一个编译单元。表中耗时来自同日的 500 步对照。启动耗时从首条日志计到 step 20，包含编译和前期训练。
+
+| 指标 | 基线 | 整理后 |
+|---|---:|---:|
+| 每 rank 的共享层图变体 | 8 | 1 |
+| 1 节点启动到 step 20 | 572 s | 280 s（−51.0%） |
+| 16 节点启动到 step 20 | 1,120 s | 317 s（−71.7%） |
+
+说明:
+
+- 图中单节点的 580 → 280 s 来自逐项排查实验。表中的 572 → 280 s 来自另一组同配置的单节点对照。
+- 收益主要在启动阶段。单节点从 step 20 到最后一条 step 日志的平均 `wall clock` 从 1.179 降到 1.167 s/step，原实验认为差异在噪声内。
+- 一张图不是所有模型的目标。确有不同执行语义的输入可以保留不同图；应减少无意义变体，而非删除必要 guard。
+
+**适用场景**：启动或恢复后的前几步明显偏慢，或稳态中偶发慢 step。启动耗时按每个 segment 单独计量，例如从首条日志到该段第 20 个训练 step。稳态按 [05 章第 2、6 项](05_Efficiency_Measurement_cn.md) 看 `wall clock` 和逐步 `iteration time`，再把慢 step 的时间戳与对应 rank 的 `recompiles` 日志对照，确认是否由 guard 失败触发重编译。
+
+---
+
+## 6. 变长 attention：跳过 padding 计算
+
+**思路**:
+
+![变长 attention 对比图：稠密路径处理补齐后的序列与 mask，变长路径只向 kernel 传有效 token 和累计序列长度。](assets/03_attention_kernels_for_variable_length_inputs.png)
+
+假设样本 A 有 3 个 token，样本 B 有 5 个。原来的稠密 attention 把两条序列都补到 5 个位置，共处理 10 个位置。变长 attention 只接收 8 个有效位置，并用 `cu_seqlens = [0, 3, 8]` 标出边界。前 3 个位置属于 A，后 5 个属于 B，kernel 按这两个范围分别算 attention。
+
+同一个 batch 在各层的有效位置和序列边界都相同，所以在进入编译区域前算一次，各层直接复用。这样就省去了每层的稠密 mask 构造，也能避免把按 batch 内容查找有效位置的操作编进每层。
+
+变长 attention 的接口定义怎么传 token 和序列边界，FA2 和 FA3 是两种计算 kernel。FA2 的 CUDA 实现支持 Ampere、Ada 和 Hopper（如 A100、RTX 4090、H100）。FA3 的 CUDA 实现面向 Hopper（如 H100、H800），要求 CUDA 12.3 或更高。参见 [FlashAttention 官方硬件要求](https://github.com/Dao-AILab/flash-attention#flashattention-3-beta-release)。
+
+**实现**（FA2 实验的语言自注意力路径，省略模型构造）
+
+```python
+# 输入布局确定后，在编译区域外每个 batch 准备一次元数据
+# 原辅助函数从 tokenized_data["attention_mask"] 取有效行索引和累计序列长度
+_prepare_alpax_flash_attention_metadata(tokenized_data)
+indices = tokenized_data["alpax_fa_indices"]
+batch_size, sequence_length = tokenized_data["attention_mask"].shape
+
+# q 和 k 已应用位置编码，q/k/v 均已打平为 [B * L, heads, head_dim]
+# 本例是等长 Q/K/V 的语言自注意力，按同一组索引取出真实 token
+q, k, v = (x.index_select(0, indices) for x in (q, k, v))
+
+# flash_varlen_fn 是编译前加载的 FA2 kernel，按累计长度切分样本
+output = flash_varlen_fn(
+    q, k, v,
+    cu_seqlens_q=tokenized_data["cu_seq_lens_q"],
+    cu_seqlens_k=tokenized_data["cu_seq_lens_k"],
+    max_seqlen_q=tokenized_data["max_length_q"],
+    max_seqlen_k=tokenized_data["max_length_k"],
+    dropout_p=dropout,
+    softmax_scale=scaling,
+    causal=module.is_causal,
+)
+
+# 写回有效 token 的原位置，padding 位置保持为零
+padded = output.new_zeros((batch_size * sequence_length, *output.shape[1:]))
+output = padded.index_copy(0, indices, output)
+output = output.view(batch_size, sequence_length, *output.shape[1:])
+```
+
+**实验数据**:（内部数据供参考）
+
+PyTorch 2.8，两组均开启编译，使用 4 个八卡节点跑 1,000 步。输入相同，`wall clock` 取 step 21–1,000 的端到端均值，排除 requeue 间隙。
+
+| 配置 | 稠密 mask attention | 变长 attention |
+|---|---:|---:|
+| 8B，FSDP8，每 GPU batch 2 | 2.379 s/step | 2.007 s/step（−15.6%） |
+| 32B，FSDP16，每 GPU batch 2 | 6.482 s/step | 5.604 s/step（−13.5%） |
+
+这组实验的稠密 mask 路径用 cuDNN SDPA，动态 padding 按 128 对齐。变长路径用 FA2，动态 padding 按 8 对齐。表中耗时反映的是整条路径切换的效果。
+
+**适用场景**：样本长度差异大，且 [05 章第 1、3 项](05_Efficiency_Measurement_cn.md) 的逐 rank 遥测显示 `arrival` 正常、forward 耗时偏高。再按 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 看 profiler，确认 attention 或 mask 构造占比较高，并核对实际运行的 kernel。模型的注意力规则能由变长接口表达时，再按 [06 章第 1 项](06_Optimization_Validation_cn.md) 验证数值一致性。
+
+---
+
+## 7. 反向重算与显存分配：修复梯度 NaN 和 GPU OOM
+
+**思路**：
+
+一次训练任务反复重启时，前向 loss 正常，但反向梯度总在同样的 step 出现 NaN。该任务还遇到了 attention kernel 申请显存失败。这两个现象需要分别定位。
+
+![上图对比共享权重的梯度写入与通信时序，下图对比 attention kernel 申请显存时缓存页的占用。](assets/03_non_reentrant_activation_checkpointing_and_an_allocator_that.png)
+
+图中上半部分示意梯度写入顺序，下半部分示意显存分配。显存条的长度用于示意，实验只报告了故障时约 99% 的 reserved 占比。
+
+- **反向梯度 NaN**：activation checkpointing 在 backward 时重算部分前向。这个案例中，token embedding 与 `lm_head` 共享权重。重入式重算使第二份梯度写入时，第一次梯度通信还在进行。改用非重入模式（`use_reentrant=False`）后，两份梯度在这次通信前就都已写入。
+- **attention kernel OOM**：`allocated` 是 PyTorch 活跃张量占用，`reserved` 还包含分配器留着复用的空间。案例中 `reserved` 接近设备显存的 99%，attention kernel 直接向 CUDA 申请显存失败。如果是 batch 或序列长度变化造成的碎片，可测试 `expandable_segments`。它让分配段按需增长，减少难以复用的小块空闲显存。[PyTorch CUDA 内存管理文档](https://docs.pytorch.org/docs/2.8/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
+
+**实现示例**
+
+```python
+import os
+
+# 在新进程初始化 CUDA 前设置默认值，已有显式配置优先。
+# 混合训练和推理时，先检查与 vLLM sleep mode 等内存配置的兼容性。
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+# VLM 和分类模型共用此配置，避免依赖 Transformers 版本的默认行为。
+GRADIENT_CHECKPOINTING_KWARGS = {"use_reentrant": False}
+
+# 创建模型后，启用 checkpointing 时传入配置。model 指 VLM 或分类模型。
+model.gradient_checkpointing_enable(
+    gradient_checkpointing_kwargs=dict(GRADIENT_CHECKPOINTING_KWARGS)
+)
+```
+
+**实验数据**（内部数据供参考）
+
+两项改动一起启用后，训练通过了原先失败的窗口，梯度未再出现 NaN，loss 回到预期范围，attention kernel 也未再报 OOM。离线单测确认两种模型都启用了非重入 checkpointing。
+
+**适用场景**：固定步重复出现非有限梯度时，按 [05 章第 7 项](05_Efficiency_Measurement_cn.md) 保留现场，检查 checkpointing 模式和共享权重。遇到 OOM 时，先按 [04 章第 2 项](04_Distributed_Training_Parallelism_and_Optimization_cn.md) 判断状态显存是否足够，再用 [05 章的显存排查步骤](05_Efficiency_Measurement_cn.md#11-gpu-%E6%98%BE%E5%AD%98%E6%8E%92%E6%9F%A5%E5%8C%BA%E5%88%86-allocatedreserved-%E5%92%8C%E8%AE%BE%E5%A4%87%E6%80%BB%E7%94%A8%E9%87%8F) 定位失败的申请。

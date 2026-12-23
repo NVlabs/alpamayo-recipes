@@ -1,7 +1,8 @@
-# 05 Efficiency Measurement
+# 05 Training Efficiency Monitoring
 
 ## Summary
-This chapter covers how to measure and evaluate training efficiency, in the order the methods are used: how to measure and decompose a step (find out where the time goes first), how to compute cost and utilization, and continuous monitoring and supporting methods; it ends with a problem-localization table (find the bottleneck from a symptom). The item numbers below refer to the sections that follow.
+
+Start with wall clock to measure how long a step takes. Then use per-rank telemetry to separate data waiting, forward, backward and other overhead. Use GPU-hours, compute utilization or a profiler as appropriate once you know where the time goes. The symptom table below points to the relevant metrics.
 
 **How to measure and decompose**: find out where the time goes first (items 1–3)
 - Per-rank telemetry and `severe stall`: record each rank's wait and compute to find the rank that slows everyone down (see item 1)
@@ -12,22 +13,24 @@ This chapter covers how to measure and evaluate training efficiency, in the orde
 - `GPU-hour`: compute it from the mean `wall clock`, never the median (see item 4)
 - `MFU / HFU / OFU`: look at actual compute utilization, not device utilization (see item 5)
 
-**Continuous monitoring and supporting methods**: continuous recording and regression monitoring during training, plus ways to measure one segment in isolation (items 6–10)
+**Continuous monitoring and supporting methods**: continuous recording and regression monitoring during training, plus ways to measure one segment in isolation (items 6–11)
 - Regression test: run a fixed recipe periodically after code changes and compare against baseline thresholds (bands); alert when exceeded (see item 6)
 - NaN / inf gradient forensics: save the scene when one occurs for reproduction and diagnosis, without slowing normal training (see item 7)
 - Dataloader harness: skip the compute to measure the dataloader's time on its own, and break the startup time down by phase (see item 8)
 - Training-log enhancement: break down the multimodal training loss and locate abnormal input samples (see item 9)
 - Enable torch.profiler: break down the overhead by module and operator (see item 10)
+- GPU memory diagnosis: compare `allocated`, `reserved` and total device memory (see item 11)
 
 **Problem localization**: when you hit a specific symptom, look at the matching metrics to locate the bottleneck:
 
 | Symptom | What it looks like | Metrics to look at |
 |---|---|---|
 | Training step slower than the hardware suggests, cause unknown | High device utilization (`sm%`) and normal loss, but the `wall clock` of each training step is longer than the hardware suggests | True `wall clock` / step; `arrival`, `forward`, `backward`, `host residual` (items 2 and 3; down to modules and operators in item 10) |
-| One rank slows down all ranks | The mean `wall clock` per training step is far above its median; periodic multi-second training steps, where some ranks are waiting for the batch while others are already waiting for gradient synchronization | `arrival` (i.e. data wait), `severe stall`, `stall gap`, `clean step` (item 1; measure the dataloader alone in item 8) |
+| Occasional slow steps, with data waits suspected on some ranks | Mean `wall clock` is well above the median. Inspect per-rank `arrival` on slow steps to check whether a rank receives its batch much later than its peers | `arrival` (data wait), `severe stall`, `stall gap`, `clean step` (item 1; measure the dataloader alone in item 8) |
 | A fixed extra cost in every training step | The mean `wall clock` per training step is close to its median (no long tail), but both are above the reference configuration: every training step reliably costs a fixed extra amount | `forward`, `backward`, `host residual` (item 3; down to operators in item 10) |
 | GPU utilization near 100% but throughput low | Device utilization (`sm%`) near 100%, but `OFU` is low and power draw is close to idle | `MFU`, `HFU`, `OFU`, `HFU / OFU`, power; not device utilization (`sm%`) (item 5) |
 | Reported numbers disagree with the actual GPU-hour bill | The logged `iteration time` is below the true `wall clock`; or a cost estimated from the median is below the actual `GPU-hour` bill | True `wall clock` / step, `GPU-hour` (from the mean), compared against `iteration time` (items 2 and 4) |
+| GPU out-of-memory error | PyTorch or a CUDA kernel reports a failed GPU memory allocation | Compare `allocated`, `reserved` and total device memory on the failing rank. See [item 11](#gpu-oom). |
 
 ---
 
@@ -329,7 +332,8 @@ When a NaN / inf gradient appears, the saved scene consists of:
 
 After the gradient-norm guard of every training step, the trainer calls `observe`. Its `non_finite` input is the result the guard already has to synchronize to the CPU, so forensics reuses it and adds no GPU→CPU synchronization:
 
-```python
+```text
+# Flow pseudocode: framework arguments and helpers omitted
 class NaNForensics:
     def observe(self, *, non_finite, train_step, grad_norm, save_model_fn, barrier_fn, ...):
         spike_median = None
@@ -591,3 +595,17 @@ A single trace from one profiler run can break the forward down by component, an
 Based on the trace, two operator costs were located and fixed (an unpinned H2D copy and one `torch.linalg.solve` call); together the two fixes recovered about 140 ms per training step.
 
 **When to use**: when a segment of the training step is already known to be slow and needs to be attributed further to a specific module or operator.
+
+---
+
+<a id="gpu-oom"></a>
+
+## 11. Diagnose GPU memory use with allocated, reserved and total device memory
+
+Take all three readings at the same time on the failing rank:
+
+- **`allocated` measures memory in use by PyTorch tensors.** If this is already near capacity, check the model state and activations. Estimate model-state memory as in [chapter 04, item 2](04_Distributed_Training_Parallelism_and_Optimization.md).
+- **`reserved` measures all memory held by the PyTorch allocator.** It includes `allocated` and space held for reuse. If it is near capacity while `allocated` is much lower, use the memory trace in item 10 to check whether the reusable space can satisfy the allocation.
+- **Total device usage covers the entire GPU.** If this is much higher than the process's `reserved` memory, check the allocation site in the error and per-process usage in `nvidia-smi` to investigate memory outside the PyTorch allocator.
+
+**Example from a training run.** PyTorch's `reserved` memory was near 99% of GPU capacity when a direct CUDA allocation in `flash_attn_gpu.fwd` failed. Memory PyTorch was holding for reuse and memory CUDA could allocate at that moment were separate readings. This case reports the reserved percentage. See [chapter 03, item 7](03_Forward_Backward.md#backward-nan-oom) for the recovery result.

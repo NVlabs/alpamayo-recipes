@@ -1,7 +1,8 @@
-# 05 训练效率测量
+# 05 训练效率监控
 
 ## Summary
-本章介绍训练效率的测量与评估方法，按使用顺序分为三部分：怎么量、怎么拆（先找出时间花在哪里），怎么算成本和利用率，以及持续监控与辅助方法；最后是问题定位（按症状找到瓶颈点）。各条后面的编号对应正文的小节。
+
+先用 `wall clock` 量每步到底花了多久，再用逐 rank 遥测拆出数据等待、前向、反向和其他开销。找到瓶颈后，再看 GPU-hour、算力利用率或 profiler。也可以从下面的症状表直接找到该看的指标。
 
 **怎么量、怎么拆**:先找出时间花在哪里（第 1–3 项）
 - 逐 rank 遥测与 `severe stall`: 记录每个 rank 的等待与计算,定位拖慢整体的 rank (见第 1 项)
@@ -12,22 +13,24 @@
 - `GPU-hour`: 用 `wall clock` 均值算,不用中位数 (见第 4 项)
 - `MFU / HFU / OFU`: 看实际算力利用,不看设备利用率 (见第 5 项)
 
-**持续监控与辅助方法**:训练中的持续记录与回归监控,以及单独测量某一段的方法（第 6–10 项）
+**持续监控与辅助方法**:训练中的持续记录与回归监控,以及单独测量某一段的方法（第 6–11 项）
 - 回归测试: 代码改动后定期跑固定配方,与基线阈值（带）对比,超出就报警 (见第 6 项)
 - NaN / inf 梯度取证: 出现时保存现场用于复现和定位,平时不拖慢训练 (见第 7 项)
 - dataloader harness: 跳过 compute 单独计算 dataloader 耗时,并把启动时间拆到各阶段 (见第 8 项)
 - 训练日志增强: 细化多模态训练 loss,定位异常输入样本 (见第 9 项)
 - 开启 torch.profiler: 细化模块和算子开销 (见第 10 项)
+- GPU 显存排查：对照 `allocated`、`reserved` 和设备总用量（见第 11 项）
 
 **问题定位**:遇到具体症状时,看对应的指标和瓶颈定位:
 
 | 症状 | 表现 | 看哪些指标 |
 |---|---|---|
 | 训练 step 慢于硬件预期，原因不明 | 设备利用率（`sm%`）高、loss 正常，但每个训练 step 的 `wall clock` 比硬件预期长 | 真实 `wall clock / step`;`arrival`、`forward`、`backward`、`host residual` (详见第 2、3 项;细到模块和算子见第 10 项) |
-| 单个 rank 拖慢所有 rank | 各训练 step 的 `wall clock` 均值远高于中位数；周期性出现多秒的训练 step，此时有的 rank 在等 batch，有的 rank 已在等梯度同步 | `arrival`(即 data wait)、`severe stall`、`stall gap`、`clean step` (详见第 1 项;单独量 dataloader 见第 8 项) |
+| 偶发慢 step，怀疑部分 rank 等数据 | `wall clock` 均值明显高于中位数。先在慢 step 里看各 rank 的 `arrival`，确认是否有人明显晚于其他 rank 收到 batch | `arrival`（data wait）、`severe stall`、`stall gap`、`clean step`（第 1 项，单独测 dataloader 见第 8 项） |
 | 每个训练 step 都有固定的额外开销 | 各训练 step 的 `wall clock` 均值与中位数接近（没有长尾），但都高于对照配置：每个训练 step 都稳定地多花一段时间 | `forward`、`backward`、`host residual` (详见第 3 项;细到算子见第 10 项) |
 | GPU 利用率接近 100%，但吞吐偏低 | 设备利用率（`sm%`）接近 100%，但 `OFU` 很低、功耗接近空闲 | `MFU`、`HFU`、`OFU`、`HFU / OFU`、功耗;不看设备利用率(`sm%`) (详见第 5 项) |
 | 汇报的数字与实际 GPU-hour 账单不一致 | 日志里的 `iteration time` 低于真实 `wall clock`；或用中位数估算的成本，低于实际 `GPU-hour` 账单 | 真实 `wall clock / step`、`GPU-hour`(用均值),对照 `iteration time` (详见第 2、4 项) |
+| GPU 显存 OOM | PyTorch 或 CUDA kernel 报显存申请失败 | 在报错的 rank 同时看 `allocated`、`reserved` 和设备总用量，见 [第 11 项](#11-gpu-%E6%98%BE%E5%AD%98%E6%8E%92%E6%9F%A5%E5%8C%BA%E5%88%86-allocatedreserved-%E5%92%8C%E8%AE%BE%E5%A4%87%E6%80%BB%E7%94%A8%E9%87%8F) |
 
 ---
 
@@ -327,7 +330,8 @@ trainer 在每个训练 step 的梯度范数 guard 之后调用 `observe`，其�
 - 触发该训练 step 的真实 batch（由拥有它的 rank 保存）；
 - 逐 rank 的记录：本地分片上梯度和权重的有限性图、分项 loss 值、近期梯度范数历史、随机状态快照和 run 元数据。
 
-```python
+```text
+# 流程伪代码：省略框架参数和辅助函数
 class NaNForensics:
     def observe(self, *, non_finite, train_step, grad_norm, save_model_fn, barrier_fn, ...):
         spike_median = None
@@ -589,3 +593,14 @@ if config.enable_profiler:
 根据 trace 定位并修复了两处算子开销（未 pin 的 H2D 拷贝、一次 `torch.linalg.solve` 调用），两处修复合计，每个训练 step 回收约 140 ms。
 
 **适用场景**：已经定位到训练 step 的某一段偏慢，需要进一步归因到具体的模块或算子时。
+
+---
+## 11. GPU 显存排查：区分 allocated、reserved 和设备总用量
+
+在报错的 rank 上，把同一时刻的三个数放在一起看：
+
+- **`allocated`：PyTorch 张量正在用多少。** 如果它就接近显存上限，先查模型状态和训练时的激活占用。模型状态可按 [04 章第 2 项](04_Distributed_Training_Parallelism_and_Optimization_cn.md) 估算。
+- **`reserved`：PyTorch 分配器一共持有多少。** 里面包含 `allocated` 和留着复用的空间。如果 `reserved` 接近上限、`allocated` 明显更低，按第 10 项看显存 trace，检查复用空间是否能满足那次申请。
+- **设备总用量：整张 GPU 一共用了多少。** 如果这个数明显高于当前进程的 `reserved`，查看报错里的申请位置和 `nvidia-smi` 的进程用量，排查 PyTorch 分配器之外的显存开销。
+
+**实际案例**。一次训练中，PyTorch 的 `reserved` 接近 GPU 容量的 99%，`flash_attn_gpu.fwd` 直接向 CUDA 申请显存时失败。PyTorch 保留的复用空间和 CUDA 当时还能分配的显存是两个数。这个案例只报告了 `reserved` 的比例，[03 章第 7 项](03_Forward_Backward_cn.md#backward-nan-oom)记录了恢复结果。
