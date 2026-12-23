@@ -91,9 +91,9 @@ def build_sampler(rig, checkpoint):
     collate = instantiate(cfg.data.collator, _partial_=True)(
         model_config=model.config, pad_to_fixed_length=False
     )
-    extra = (
-        {"temperature": 0.6, "top_p": 0.98, "max_generation_length": 256} if rig == "a2s" else {}
-    )
+    # The Super prompt ends with the trajectory start token, and the action expert ignores
+    # text generated after it. Changing the cap shifts the random stream and every draw.
+    extra = {"temperature": 0.6, "top_p": 0.98, "max_generation_length": 2} if rig == "a2s" else {}
 
     @torch.inference_mode()
     def sample(item, seeds):
