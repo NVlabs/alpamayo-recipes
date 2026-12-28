@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from typing import Any
 
 import torch
+
+DEFAULT_ZIP_CACHE_MAX_ENTRIES = 16
 
 
 def apply_runtime_optimizations(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -51,9 +54,21 @@ def apply_model_optimizations(model: Any, cfg: dict[str, Any]) -> dict[str, Any]
     return applied
 
 
-def enable_zip_cache() -> None:
-    """Monkey-patch PAI chunk reader with a per-dataset-instance feature cache."""
+def enable_zip_cache(max_entries: int = DEFAULT_ZIP_CACHE_MAX_ENTRIES) -> None:
+    """Monkey-patch PAI chunk reader with a bounded per-dataset-instance LRU feature cache.
+
+    Each entry is one ``(clip_id, feature)`` pair. Camera entries keep the whole encoded clip in
+    memory, and every dataloader worker has its own cache, so the per-rank upper bound is
+    ``dataloader_num_workers * max_entries`` entries.
+
+    Evicted video readers are closed explicitly: PyAV containers and streams reference each other,
+    so dropping the last reference does not release the clip until the cyclic GC runs. Callers must
+    therefore finish with a reader before requesting ``max_entries`` further features.
+    """
     from alpamayo.data import pai_utils
+
+    if max_entries < 1:
+        raise ValueError(f"zip_cache_max_entries must be >= 1, got {max_entries}")
 
     if getattr(pai_utils.PhysicalAIAVDatasetLocalInterface, "_zip_cache_enabled", False):
         return
@@ -63,12 +78,19 @@ def enable_zip_cache() -> None:
     def get_clip_feature_cached(self, clip_id: str, feature: str, maybe_stream: bool = False):
         cache = getattr(self, "_feature_cache", None)
         if cache is None:
-            self._feature_cache = {}
+            self._feature_cache = OrderedDict()
             cache = self._feature_cache
         key = (clip_id, feature)
-        if key not in cache:
-            cache[key] = original(self, clip_id, feature, maybe_stream=maybe_stream)
-        return cache[key]
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        value = original(self, clip_id, feature, maybe_stream=maybe_stream)
+        cache[key] = value
+        while len(cache) > max_entries:
+            _, evicted = cache.popitem(last=False)
+            if isinstance(evicted, pai_utils.video.VideoReader):
+                evicted.close()
+        return value
 
     pai_utils.PhysicalAIAVDatasetLocalInterface.get_clip_feature = get_clip_feature_cached  # type: ignore[method-assign]
     pai_utils.PhysicalAIAVDatasetLocalInterface._zip_cache_enabled = True
