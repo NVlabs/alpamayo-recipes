@@ -1,15 +1,17 @@
 # 02 数据传输与训练步开销
 
 ## Summary
-优化项持续更新: 覆盖 CPU 运行时开销（GC 冻结），以及 CPU 到 GPU 的数据传输（pinned memory、异步 H2D 拷贝、与 collate 重叠）。
 
-1. Python GC 在 warmup 后冻结: 避免全量回收拖慢单个 rank,并保证 resume 后同样生效
-2. pinned memory 与异步 H2D 拷贝: 让拷贝立即返回,压低 batch 到达的长尾
-3. H2D 拷贝与 collate 重叠: 先发起 raw batch 的异步拷贝,再做 CPU 侧 collate
+优化项持续更新：
+
+1. 训练步开销：warmup 后冻结 Python GC，减少回收暂停
+2. 数据传输：pinned memory 与异步 H2D，减少 CPU 等待
+3. 数据传输：H2D 与 collate 重叠，减少串行等待
+4. 训练步开销：打包 optimizer 后的 loss 等日志指标，减少同步开销
 
 ---
 
-## 1. Python GC 在 warmup 后冻结: 避免全量回收拖慢单个 rank,并保证 resume 后同样生效
+## 1. 训练步开销：warmup 后冻结 Python GC，减少回收暂停
 
 **思路**:
 
@@ -17,8 +19,8 @@
 
 - **Python GC 是什么**：Python 的垃圾回收器（GC）负责回收不再使用、引用计数又清不掉的对象（比如循环引用）。它是分代的：新对象放在年轻代，被频繁而廉价地检查；活得久的对象晋升到老年代，只有“全量回收”才会检查，而全量回收要遍历进程里所有被跟踪的对象。训练里真正需要回收的，是每个训练 step 产生的短命 Python 对象（batch 的封装、临时的字典和列表等）；warmup 之后进程里还有数百万个长期存活的对象（模型与 optimizer 的封装、编译后的图、数据集元数据），它们不需要被回收。
 - **优化前**：一次全量回收要扫描这数百万个长期对象，是发射 kernel 的那条线程的一次 stop-the-world 暂停。同步数据并行中，一个 rank 暂停，它的 forward 变长，其余 rank 就在梯度 collective 里等它，表现为训练 step 时间出现尖峰（这种由全量回收引起的周期性慢 step，下文称为**回收风暴**，collection storm）、均值被推到中位数之上，副本数越多越明显。
-- **优化后**：warmup 之后（进程内第 5 个训练 step，每个进程只做一次）做一次全量回收，然后调用 `gc.freeze()`，把所有存活对象移进“永久代”，之后的回收都不再检查它们。此后每个训练 step 只回收**年轻代**（新产生的对象，即 `gc.collect(1)`，开销很小），清掉新产生的短命垃圾；全量回收不再需要扫描那数百万个对象。
-- **注明（resume 问题与修复）**：全局 step 随 checkpoint 恢复并继续递增，但 GC 冻结是每个新进程都要执行的初始化逻辑。若仍用全局 `step == 5` 触发，从第 9,500 步恢复后就不会再触发。改用进程内计数器 `steps_in_process`，每个 rank 启动时置 0、不从 checkpoint 恢复，每完成一步先递增再判断是否等于 5。例如恢复后，全局 step 为 9,501–9,505，进程内计数为 1–5，在完成第 5 步时冻结；训练进度不重置，也不重跑已完成的步。
+- **优化后**：warmup 之后（进程内第 5 个训练 step，每个进程只做一次）做一次全量回收，然后调用 `gc.freeze()`，把所有存活对象移进“永久代”，之后的回收都不再检查它们。此后每个训练 step 用 `gc.collect(1)` 回收较新代中的短命对象；全量回收不再需要扫描那数百万个对象。
+- **恢复训练时重新冻结 GC。** GC 冻结只在当前进程内生效。从 checkpoint 恢复时，全局 step 从 checkpoint 接着走，每个 rank 的新进程则用从零开始的 `steps_in_process` 计数，完成自己的 warmup 后再冻结一次。
 
 **实现**:（示意）
 
@@ -32,7 +34,7 @@ if self._steps_in_process == 5:
     gc.collect()         # 先做一次全量回收
     gc.freeze()          # 之后这些对象不再被回收器检查
     log("[GC] Froze GC at in-process step 5 (global step %d)" % global_step)
-gc.collect(1)            # 每个训练 step 只回收年轻代
+gc.collect(1)            # 每个训练 step 回收较新代对象
 ```
 
 **实验数据**:(内部数据供参考)
@@ -52,7 +54,7 @@ gc.collect(1)            # 每个训练 step 只回收年轻代
 
 ---
 
-## 2. pinned memory 与异步 H2D 拷贝: 让拷贝立即返回,压低 batch 到达的长尾
+## 2. 数据传输：pinned memory 与异步 H2D，减少 CPU 等待
 
 **思路**:
 
@@ -65,19 +67,30 @@ batch 需要从 CPU 内存拷到 GPU 显存。普通的可换页（pageable）�
 **实现**:（示意）
 
 ```python
-# 能直接配置 dataloader 时，直接传 pin_memory=True 即可
-loader = DataLoader(dataset, ..., pin_memory=True)
+import inspect
+from functools import wraps
+from torch.utils.data import DataLoader
 
-# 内部的 dataloader 在启动路径深处构造、没有暴露开关，所以改的是默认值：
-# 在任何 worker 启动之前，让 DataLoader 的 pin_memory 默认为 True
-# （某个 loader 显式传了 pin_memory=False 仍然优先）
+# 能直接配置 dataloader 时，直接传 pin_memory=True
+loader = DataLoader(dataset, batch_size=batch_size, num_workers=num_workers,
+                    pin_memory=True)
+
+# 若启动路径没有暴露开关，在创建 loader 前修改默认值；显式传参仍优先
 _orig_init = DataLoader.__init__
+_loader_init_signature = inspect.signature(_orig_init)
+
+
+@wraps(_orig_init)
 def _init(self, *args, **kwargs):
-    kwargs.setdefault("pin_memory", True)
+    bound = _loader_init_signature.bind_partial(self, *args, **kwargs)
+    if "pin_memory" not in bound.arguments:
+        kwargs["pin_memory"] = True
     _orig_init(self, *args, **kwargs)
+
+
 DataLoader.__init__ = _init
 
-# trainer 侧的拷贝用异步方式
+# trainer 侧异步拷贝；此处示例为纯张量字典，嵌套 batch 用框架的递归搬运函数
 batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
 ```
 
@@ -101,7 +114,7 @@ batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
 
 ---
 
-## 3. H2D 拷贝与 collate 重叠: 先发起 raw batch 的异步拷贝,再做 CPU 侧 collate
+## 3. 数据传输：H2D 与 collate 重叠，减少串行等待
 
 **思路**:
 
@@ -142,3 +155,79 @@ batch = to_device(batch)                 # 对已在设备上的张量是 no-op
 - 重叠的前提是拷贝相对于 host 是异步的。如果源在可换页内存里，调用会因 staging 拷贝而阻塞，收益只剩 staging 没有占掉的那一部分。
 
 **适用场景**:trainer 在收到 batch 之后在 host 上做 collate、再拷贝，并且 collate 的耗时在 训练 step 之间的间隙里占可观的比例。收益取决于有多少独立的 CPU 工作可以与拷贝重叠。
+
+---
+
+## 4. 训练步开销：打包 optimizer 后的 loss 等日志指标，减少同步开销
+
+**思路**:
+
+![Optimizer 后的 loss 等指标通信：打包日志指标，减少同步开销](assets/02_one_collective_per_step_for_everything_the_step_reports.png)
+
+optimizer 完成参数更新后，trainer 会汇总各 rank 已算好的 loss、token 数和耗时，用于记录训练整体的均值、总和或最大值。这一步服务于日志和监控，不参与反向传播。
+
+原来，每类指标单独通信、单独从 GPU 拷回 CPU，产生多次通信启动和同步等待。优化后，每个 rank 把自己的指标打包成一个张量，通过一次 `all-gather` 收集组内所有 rank 的指标，再各自一次拷回 CPU 统计，减少重复通信和等待。
+
+**实现**:（示意）
+
+```python
+import torch
+import torch.distributed as dist
+
+
+def all_gather_metric_rows(local_row, group):
+    # 本例用 all-gather，让组内每个 rank 都拿到完整指标表
+    # 各 rank 的列顺序、长度、dtype 和设备类型保持一致
+    row = local_row.detach().to(dtype=torch.float64).contiguous()
+    gathered = [torch.empty_like(row) for _ in range(dist.get_world_size(group))]
+    dist.all_gather(gathered, row, group=group)
+    return torch.stack(gathered).cpu()  # 一次搬回 CPU，后续统计在 host 完成
+
+
+# 各字段先转 float64，再打包；绝对值不超过 2**53 的整数可保证精确表示
+# 超出该范围的计数需另行保留整型
+local_row = torch.cat((
+    loss.detach().reshape(-1).to(dtype=torch.float64),
+    torch.tensor([supervised_token_count], device=loss.device, dtype=torch.float64),
+))
+# 这里只合并同一通信组的指标；TP 等其他 mesh 维度的统计需单独处理
+rows = all_gather_metric_rows(local_row, dp_group)
+# 各列沿用原来的 mean / max / sum 规则和参与统计的 rank 范围
+# 若原来按样本数或 token 数加权，仍需保留对应权重
+```
+
+**实验数据**:（内部数据供参考）
+
+2B co-training，16 节点 × 8 GPU，500 步，同窗口对照；`sync tail` 指 step 间隙扣除数据等待后的部分。
+
+| 指标 | 基线 | 合并后 |
+|---|---:|---:|
+| `sync tail` | 34 ms | 19 ms（−44.1%） |
+| 端到端 `wall clock` 均值 | 1.470 s/step | 1.438 s/step（−2.2%） |
+
+说明:
+
+- 仅合并日志指标的原实验在 4 节点上未显示明确收益。rank 较少、指标汇总频率较低，或已有通信合并时，优化空间可能有限；应确认指标通信确实造成了 step 收尾等待开销。
+- `all-gather` 是本例的实现选择。若只有 rank 0 记录日志，明细可用 `gather` 收集到 rank 0；仅需汇总值时，可按统计要求使用 `reduce`，无需让每个 rank 都拿到完整指标表。
+
+**适用场景**:每步日志与监控的多次小 collective 造成参数更新后的同步等待，且等待随 rank 数增长。可按 [05 章](05_Efficiency_Measurement_cn.md) 定位：先比较同一窗口的 `wall clock` 与 `iteration time` 差值（第 2 项），结合 `arrival`、forward/backward 区分数据等待与计算开销（第 1、3 项），再用 profiler 确认 step 收尾的指标通信与 GPU→CPU 同步耗时（第 10 项）。
+
+#### 延伸优化：将 stop-signal 一起打包
+
+原实验使用 Cosmos-RL 的 `AlpamayoSFTTrainer`，每步结束时单独汇总各 rank 是否收到调度器的停止信号，以便协调保存 checkpoint 并退出。把停止标志也加入上面的日志指标包，就能复用同一次 `all-gather`，省掉独立通信。
+在 2B co-training 的 500 步对照中，两侧均已合并日志指标通信；追加停止标志后，16 节点的端到端 `wall clock` 均值由 1.434 降至 1.408 s/step（−1.8%，统计 step 20–500），4 节点由 1.624 降至 1.609 s/step（−0.9%），内部数据供参考。
+
+```python
+# 将停止标志追加到指标行，替换上面的 gather 调用
+stop_flag = local_row.new_tensor([float(local_stop_received)])
+rows = all_gather_metric_rows(torch.cat((local_row, stop_flag)), dp_group)
+cached_stop_flags = rows[:, -1].bool().tolist()
+
+
+# 信号可能晚一个 step 检查才被发现，需为退出和 checkpoint 保存预留时间
+def stop_requested(cached_flags, covers_world, original_check):
+    # 信号处理器可用时接入；首次缓存为 None，覆盖范围与缓存状态须各 rank 一致
+    if not covers_world or cached_flags is None:
+        return any(original_check())  # 未覆盖全部 rank 时，保留原全局检查
+    return any(cached_flags)           # 直接读取已收集的停止标志
+```

@@ -1,11 +1,16 @@
 # 03 Forward & Backward
 
 ## Summary
+
 Techniques added continuously:
 
 1. Project logits only at supervised positions: reduce memory used by the vocabulary projection
 2. Compile transformer blocks with `torch.compile`: fused kernels, fewer launches
 3. Use the compile bundle: adapt variable-length inputs for model compilation
+4. Input length: reduce excessive fixed padding to avoid unnecessary token computation
+5. Diagnose `torch.compile` recompiles to reduce startup and restart time
+6. Use variable-length attention to skip padding
+7. Backward recomputation and memory allocation: fix gradient NaNs and GPU OOMs
 
 ---
 
@@ -23,27 +28,27 @@ As shown in the figure, **select the prediction positions needed for the loss be
 
 **Implementation**:
 
-Before:
+Before (for a batch with supervised positions):
 ```python
+mask = labels[:, 1:] != IGNORE_INDEX  # position t predicts token t+1
 logits = lm_head(hidden)                              # [B, L, V], 7+ GiB
 loss = F.cross_entropy(logits[:, :-1][mask], labels[:, 1:][mask])
 ```
 
 After (sketch):
 ```python
+# The original lm_head forward pre-hook stays in eager mode via torch.compiler.disable.
+# If TP shards the hidden dimension, gather it within the TP group before selecting local rows.
 mask = labels[:, 1:] != IGNORE_INDEX                  # position t predicts token t+1
 rows = hidden[:, :-1][mask]                           # [N, H], supervised rows only
 supervised_logits = lm_head(rows)                     # [N, V]
-loss = F.cross_entropy(supervised_logits, labels[:, 1:][mask])
+targets = labels[:, 1:][mask]
+# This sketch shows one loss. In the original code, all loss terms share these compact logits.
+if targets.numel():
+    loss = F.cross_entropy(supervised_logits, targets)
+else:
+    loss = supervised_logits.sum() * 0.0  # Keep it in the graph so distributed hooks can fire.
 ```
-
-Details that keep the change local:
-
-- selection uses a forward pre-hook on the head, leaving the outer model call and sharding boundaries unchanged;
-- sharded inputs are converted to replicated placement for the data-dependent gather;
-- every loss term (trajectory tokens, other supervised tokens) is computed from the same compact logits;
-- the selector runs under `torch.compiler.disable`, so block-wise compilation continues while the gather and the head stay eager;
-- when a loss category has no targets in a batch, that term returns a graph-connected zero so distributed hooks still fire.
 
 **Experiment data**: (internal data, for reference)
 
@@ -58,9 +63,9 @@ Same-seed pairs. 2B (FSDP8, fixed batch, 1,000 steps):
 
 Notes:
 
-- The 45.7 GiB reduction in peak device memory comes from more than removing one 7 GiB tensor: about 38 GiB was allocator cache and fragmentation caused by variable-shape dense logits, and at least 6.32 GiB was the head output itself.
+- Peak NVML memory fell by about 45.7 GiB. A separate memory breakdown attributed about 38 GiB to allocator cache and fragmentation and at least 6.32 GiB to the head output.
 
-**When to use**: SFT training that computes loss from logits at only some positions and does not need the full `[B, L, V]` output. Fewer supervised positions mean greater projection and memory savings. This implementation targets the non-expert SFT path; direct callers of the head must handle the compact output.
+**When to use** Non-expert SFT with few supervised positions and downstream code that can consume compact logits. If memory limits batch size, check the memory trace in [chapter 05, item 10](05_Efficiency_Measurement.md) to see whether the `lm_head` output is a major allocation.
 
 ---
 
@@ -74,18 +79,29 @@ Alongside large matrix multiplications, a transformer has many small operations 
 
 `torch.compile` can fuse small operations, reducing kernel launches and memory traffic for intermediate tensors, and can also optimize backward computation. The code must be capturable: data-dependent Python branches, reading tensor values and changing input shapes can cause compilation failures, fallback or recompilation. `dynamic=True` can help with variable input lengths, but recompilation logs still need checking.
 
-Here, compilation is applied **per transformer block** to keep each compiled region manageable. In the internal experiment, compiling the entire model forward instead increased `iteration time` to about 1.45 times the baseline. Compilation normally happens on first execution, so warm up before measuring steady-state training and account for compilation time separately.
+Here, compilation is applied **per transformer block**. In the original experiment, wrapping each block's `forward` method gave about 1.45 times the `iteration time` of wrapping each block module. Compilation normally happens on first execution, so warm up on the actual training path before measuring steady-state time.
 
 **Implementation**: (sketch)
 
 ```python
-# compile each transformer block as its own unit (both vision and language)
-for i, block in enumerate(model.layers):
-    model.layers[i] = torch.compile(block, fullgraph=True, dynamic=True)
+# With the compile bundle enabled, wrap the language and vision block modules.
+vlm = model.core.vlm.model
+block_groups = [vlm.language_model.layers]
+if vlm.visual is not None:
+    block_groups.append(vlm.visual.blocks)
+for blocks in block_groups:
+    for name, block in blocks.named_children():
+        blocks.register_module(name, torch.compile(block, fullgraph=True, dynamic=True))
+# The production code also installs hooks to keep checkpoint keys compatible.
 
-# warm-up before training step 1: move trace + codegen out of per-step timing
-with torch.no_grad():
-    model(warmup_batch)
+# This warmup is for the path without PP or sequence packing. Reuse the batch in training.
+# Every rank uses the actual training dtype, autocast settings and loss path.
+# training_loss denotes the existing training-loss computation.
+model.train()
+with torch.random.fork_rng(devices=[torch.cuda.current_device()]):
+    warmup_loss = training_loss(model, warmup_batch)
+    warmup_loss.backward()
+model.zero_grad(set_to_none=True)  # No optimizer.step().
 ```
 
 After compilation, check graph-break and recompilation logs to confirm that the target blocks compiled successfully. Compilation may change floating-point operation order, so loss need not be bitwise identical to eager execution; validate numerical agreement and model quality (see [item 1 of chapter 06](06_Optimization_Validation.md)).
@@ -100,10 +116,11 @@ After compilation, check graph-break and recompilation logs to confirm that the 
 Notes:
 
 - The gain is largest where the step is launch- or bandwidth-bound (small per-GPU batch, many small operations, a full backward) and shrinks to a few percent where large multiplications or collectives dominate, or the backbone is frozen.
+- The one-node pair used different timing windows: eager covered steps 20–500 and compiled covered steps 20–50.
 - Compilation adds startup overhead on the first run and whenever recompilation is needed. Longer training runs are more likely to offset this cost; evaluate startup time alongside steady-state step time.
 - Compare eager and compiled execution on one node with the attention kernel held fixed, check recompilation logs, then scale to multiple nodes.
 
-**When to use**: the forward is made of many small operations relative to its matmuls, the run is long against the warm-up cost (thousands of steps, not hundreds), and the shapes can be made stable.
+**When to use** Device utilization is high, MFU is low, and a profiler trace shows many short kernels and launch gaps. See [chapter 05, items 5 and 10](05_Efficiency_Measurement.md). Keep the attention backend fixed, measure steady-state wall clock as in item 2, and record compilation startup time separately.
 
 ---
 
@@ -119,19 +136,14 @@ The compile bundle is a set of supporting changes: **prepare suitable computatio
 
 **Implementation**: (sketch)
 
-```python
-# Both switches must be on: the module wrap and the runtime patches.
-# The patches cache at import time, so read the bundle flag before importing the model package.
-cfg.train.compile = True
-cfg.custom.compile_bundle = True
-
-# data-dependent parts stay outside the compiled region, explicitly
-@torch.compiler.disable
-def select_supervised_rows(hidden, labels):
-    ...
+```yaml
+# The launcher reads compile_bundle before importing the model package, since patches are cached at import.
+cosmos_rl:
+  train:
+    compile: true  # Compile transformer blocks.
+  custom:
+    compile_bundle: true  # Enable the supporting patches and warmup.
 ```
-
-`compile` enables compilation, while the bundle provides the supporting adaptations; this implementation needs both enabled.
 
 **Experiment data**: (internal data, for reference)
 
@@ -148,4 +160,200 @@ Notes:
 - A 10,000-step validation run with the 2B production recipe kept loss and trajectory-error differences within tolerance of the unpatched baseline.
 - Forward and backward were also checked against the original implementation: the language model is bitwise identical at fp32, and vision differences are within floating-point noise.
 
-**When to use**: the forward contains many small operations, Python and kernel-launch overhead is substantial, and input shapes can be handled effectively by the compiler. Evaluate warmup cost alongside steady-state training gains.
+**When to use** Step timings and profiling point to Python or launch overhead in the forward, and compiler logs show that variable lengths or data-dependent branches interfere with graph capture. See [chapter 05, items 3 and 10](05_Efficiency_Measurement.md). After the change, compare startup time and steady-state wall clock.
+
+---
+
+## 4. Input length: reduce excessive fixed padding to avoid unnecessary token computation
+
+**Idea**:
+
+![Input length: reduce excessive fixed padding to avoid unnecessary token computation](assets/03_static_128_aligned_sequence_padding.png)
+
+The original S2 expert training configuration pads samples to 6,144 tokens during collation so that every batch has the same sequence length. A longer fixed length adds more padding to shorter samples.
+
+Run samples through the training preprocessing pipeline and count their tokens before collation pads or truncates them. Round the largest observed count up to the backend's alignment multiple. Here, the maximum of 4,811 tokens rounds up to 4,864 with 128-token alignment.
+
+**Implementation** (simplified from the original Cosmos-RL path)
+
+```python
+# 1. Before training, measure pre-collate samples across batches from the current mixture.
+# Re-measure after changing the mixture, processor, resolution or packing rules;
+# check truncation and model quality. Compare dynamic padding or length buckets
+# when sample lengths vary widely.
+observed_max_length = max(
+    len(sample["tokenized_data"]["input_ids"]) for sample in processed_samples
+)  # 4811 in this example
+alignment = 128  # Choose the alignment for the backend in use.
+fixed_length = ((observed_max_length + alignment - 1) // alignment) * alignment  # 4864
+
+# 2. Configure both target length and fixed padding before constructing data_packer.
+# Setting model_max_length alone does not enable fixed padding.
+# Fixed-length inputs work with either dynamic=True or dynamic=False in torch.compile.
+cfg.cosmos_rl.policy.model_max_length = fixed_length
+cfg.data.train.data_packer.pad_to_fixed_length = True
+
+# 3. After the launcher initializes the packer with these settings, the trainer handles each batch.
+# raw_batch contains processed samples before collation.
+# The flag selects the fixed length when enabled and the batch maximum when disabled.
+model_max_length = cfg.cosmos_rl.policy.model_max_length
+max_len = min(model_max_length, data_packer.sft_compute_max_len(raw_batch))
+
+# 4. Collation pads shorter samples and truncates longer samples from the right.
+# The current packer raises an error if truncation would remove supervised tokens.
+batch = data_packer.sft_collate_fn(raw_batch, computed_max_len=max_len)
+```
+
+**Experimental data**: (internal reference data)
+
+| Configuration | Fixed length (tokens) | Longest observed sample (tokens) | Padding on longest sample (tokens) | Change in slots per sample |
+|---|---:|---:|---:|---|
+| S2 (expert-only training) | 4,864 | 4,811 | 53 | From 6,144 to 4,864, down 1,280 |
+
+The S2 experiment reported input slot counts. It did not measure how changing the fixed length alone affected step time.
+
+**Use when** fixed padding is already enabled and the longest observed sample is substantially shorter than the configured length. If compiler logs show that varying sequence lengths trigger recompilation, try a fixed length. Measure steady-state wall clock as in [chapter 05, item 2](05_Efficiency_Measurement.md) and record startup time separately to see whether the saved compile time offsets the extra padding cost.
+
+---
+
+## 5. Diagnose `torch.compile` recompiles to reduce startup and restart time
+
+**Idea**:
+
+![Shared-layer graph variants fall from 8 to 1, and one-node startup falls from 580 s to 280 s.](assets/03_compiling_a_shared_layer_once_guard_hygiene.png)
+
+With `torch.compile`, the same function can compile multiple times. Guards check whether the current call can reuse a compiled graph. For example, layers with the same structure can trigger separate compilations when a branch in their shared function depends on the layer index.
+
+Use the logs to find what triggered each recompile, then change the relevant code. In this experiment, layer-index-dependent work moved outside the shared compiled region, batches without trajectories used a placeholder with the same structure as regular batches, and inputs that triggered stride guards were given a consistent layout.
+
+**Diagnosis** (run through your existing training launcher)
+
+```bash
+# 1. Run a short job with the original training configuration and capture recompile logs.
+TORCH_LOGS=recompiles python TRAIN_ENTRY.py --config CONFIG_PATH > compile.log 2>&1
+
+# 2. Find the function and source location, then read the following guard failures.
+grep -n -A 6 'Recompiling function' compile.log
+
+# 3. After the change, rerun with the same configuration and compare recompiles for that function per rank.
+# Check startup and steady-state times, and verify that outputs and gradients remain consistent.
+```
+
+See the [PyTorch recompilation troubleshooting guide](https://docs.pytorch.org/docs/2.8/torch.compiler_troubleshooting.html#dealing-with-recompilations).
+
+**Experimental data**: (internal reference data)
+
+In 2B co-training, 28 layers share a compiled unit. The table's times come from same-day paired runs of 500 steps each. Startup is measured from the first log line to step 20 and includes compilation and early training.
+
+| Metric | Baseline | After cleanup |
+|---|---:|---:|
+| Shared-layer graph variants per rank | 8 | 1 |
+| Startup to step 20, 1 node | 572 s | 280 s (−51.0%) |
+| Startup to step 20, 16 nodes | 1,120 s | 317 s (−71.7%) |
+
+Notes:
+
+- The figure shows the one-node experiment that isolated the changes in sequence (580 → 280 s). The table shows a separate one-node pair with the same configuration (572 → 280 s).
+- The main gain was in startup time. On one node, mean wall clock from step 20 to the last logged step went from 1.179 to 1.167 s/step, a difference the original experiment treated as noise.
+- One graph is not a universal target. Inputs with genuinely different execution semantics may need separate graphs; remove unnecessary variants rather than necessary guards.
+
+**Use when** the first steps after launch or resume are unusually slow, or steady-state training has occasional slow steps. Time startup separately for each segment, for example from its first log line to its 20th training step. For steady state, check wall clock and per-step `iteration time` as described in [chapter 05, items 2 and 6](05_Efficiency_Measurement.md). Match slow-step timestamps to the corresponding rank's `recompiles` logs to check whether a failed guard triggered recompilation.
+
+---
+
+## 6. Use variable-length attention to skip padding
+
+**Idea**:
+
+![Variable-length attention comparison. The dense path takes padded sequences and a mask. The varlen kernel takes valid tokens and cumulative sequence lengths.](assets/03_attention_kernels_for_variable_length_inputs.png)
+
+Suppose sample A has 3 tokens and sample B has 5. The original dense attention path pads both sequences to 5 positions and processes 10 positions in total. Variable-length attention takes the 8 valid positions and uses `cu_seqlens = [0, 3, 8]` to mark the boundaries. The first 3 positions belong to A. The last 5 belong to B. The kernel computes attention separately within each range.
+
+The valid positions and sequence boundaries stay the same across layers for a given batch. Compute them once before entering the compiled region and reuse them in every layer. This avoids building a dense mask in each layer or tracing the operations that find valid positions from the current batch.
+
+The varlen interface specifies how to pass tokens and sequence boundaries. FA2 and FA3 are different kernels that can perform the computation. FA2 supports Ampere, Ada and Hopper on CUDA (such as A100, RTX 4090 and H100). FA3 on CUDA targets Hopper (such as H100 and H800) and requires CUDA 12.3 or later. See the [official FlashAttention hardware requirements](https://github.com/Dao-AILab/flash-attention#flashattention-3-beta-release).
+
+**Implementation** (language self-attention in the FA2 experiment, with model setup omitted)
+
+```python
+# Once the token layout is set, prepare metadata once per batch outside compilation.
+# The original helper uses tokenized_data["attention_mask"] for valid indices and offsets.
+_prepare_alpax_flash_attention_metadata(tokenized_data)
+indices = tokenized_data["alpax_fa_indices"]
+batch_size, sequence_length = tokenized_data["attention_mask"].shape
+
+# q and k already have position encoding. All of q/k/v are flattened to [B * L, heads, head_dim].
+# This language self-attention has equal Q/K/V lengths, so use the same token indices.
+q, k, v = (x.index_select(0, indices) for x in (q, k, v))
+
+# The FA2 kernel is loaded before compilation and uses cumulative lengths as sample boundaries.
+output = flash_varlen_fn(
+    q, k, v,
+    cu_seqlens_q=tokenized_data["cu_seq_lens_q"],
+    cu_seqlens_k=tokenized_data["cu_seq_lens_k"],
+    max_seqlen_q=tokenized_data["max_length_q"],
+    max_seqlen_k=tokenized_data["max_length_k"],
+    dropout_p=dropout,
+    softmax_scale=scaling,
+    causal=module.is_causal,
+)
+
+# Scatter valid outputs back to their original positions and leave padding at zero.
+padded = output.new_zeros((batch_size * sequence_length, *output.shape[1:]))
+output = padded.index_copy(0, indices, output)
+output = output.view(batch_size, sequence_length, *output.shape[1:])
+```
+
+**Experimental data**: (internal reference data)
+
+Both runs in each pair used compilation on PyTorch 2.8, four 8-GPU nodes, 1,000 steps and matching inputs. Mean end-to-end wall clock covers steps 21–1,000, excluding requeue gaps.
+
+| Configuration | Dense-mask attention | Variable-length attention |
+|---|---:|---:|
+| 8B, FSDP8, per-GPU batch 2 | 2.379 s/step | 2.007 s/step (−15.6%) |
+| 32B, FSDP16, per-GPU batch 2 | 6.482 s/step | 5.604 s/step (−13.5%) |
+
+The dense-mask path used cuDNN SDPA with dynamic padding aligned to 128 tokens. The variable-length path used FA2 with dynamic padding aligned to 8 tokens. The timings reflect the combined effect of switching paths.
+
+**Use when** sequence lengths vary widely and per-rank telemetry shows normal arrival times but high forward time. See [chapter 05, items 1 and 3](05_Efficiency_Measurement.md). Use the profiler to verify that attention or mask construction accounts for a substantial share and identify the kernel that actually ran. See [chapter 05, item 10](05_Efficiency_Measurement.md). If the varlen interface supports the model's attention rules, verify numerical agreement as in [chapter 06, item 1](06_Optimization_Validation.md).
+
+---
+
+<a id="backward-nan-oom"></a>
+
+## 7. Backward recomputation and memory allocation: fix gradient NaNs and GPU OOMs
+
+**Idea**
+
+A training run repeatedly hit NaN gradients at the same steps despite a healthy forward loss. It also failed to allocate memory inside an attention kernel. Diagnose the two symptoms separately.
+
+![The top row compares gradient writes and communication for a shared weight. The bottom row illustrates cached pages and the attention kernel allocation.](assets/03_non_reentrant_activation_checkpointing_and_an_allocator_that.png)
+
+The top row illustrates the order of gradient writes, and the bottom row illustrates memory allocation. Memory bar lengths are schematic. The experiment reports only the reserved proportion at the failure, about 99%.
+
+- **NaN gradients in backward.** Activation checkpointing recomputes part of the forward during backward. In this case, the token embedding and `lm_head` shared weights. With reentrant checkpointing, the second gradient write arrived while communication on the first contribution was still in flight. With `use_reentrant=False`, both writes completed before that communication in this run.
+- **Out of memory inside attention.** `allocated` measures memory occupied by live PyTorch tensors. `reserved` includes memory the allocator holds for reuse. In this run, reserved memory approached 99% of device capacity and the attention kernel's direct CUDA allocation failed. When variable batch or sequence lengths create fragmentation, test `expandable_segments`, which lets allocator segments grow as needed. See the [PyTorch CUDA memory-management documentation](https://docs.pytorch.org/docs/2.8/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf).
+
+**Implementation example**
+
+```python
+import os
+
+# Set the default in a fresh process before CUDA initialization. Keep explicit settings.
+# For mixed training and inference, check compatibility with settings such as vLLM sleep mode.
+os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+# Share this setting between the VLM and classifier so their behavior is explicit across versions.
+GRADIENT_CHECKPOINTING_KWARGS = {"use_reentrant": False}
+
+# After building the VLM or classifier, pass the setting when enabling checkpointing.
+model.gradient_checkpointing_enable(
+    gradient_checkpointing_kwargs=dict(GRADIENT_CHECKPOINTING_KWARGS)
+)
+```
+
+**Experimental data** (internal reference data)
+
+With both changes enabled, training passed the previously failing window. Gradients stayed finite, loss returned to the expected range, and the attention kernel ran without another OOM. Offline unit tests confirmed that both model types used non-reentrant checkpointing.
+
+**Use when** Non-finite gradients recur at fixed steps. Capture the failure as in [chapter 05, item 7](05_Efficiency_Measurement.md), then check checkpointing mode and shared weights. For an OOM, first check state memory as in [chapter 04, item 2](04_Distributed_Training_Parallelism_and_Optimization.md). Then follow the [GPU memory diagnosis in chapter 05](05_Efficiency_Measurement.md#gpu-oom) to locate the failed allocation.

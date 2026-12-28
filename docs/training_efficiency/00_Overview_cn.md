@@ -2,18 +2,18 @@
 
 
 ```
-[01 数据加载 Data Loading] ──CPU──► [02 数据传输与训练步开销 Data Transfer and Step Overhead] ──H2D(CPU→GPU)──► [03 前向反向 Forward & Backward] ──GPU──► [04 分布式训练与显存优化 Distributed Training and Memory Optimization]
+[01 数据加载 Data Loading] ──CPU──► [02 数据传输与训练步开销 Data Transfer and Step Overhead] ──H2D(CPU→GPU)──► [03 前向反向 Forward & Backward] ──GPU──► [04 分布式训练并行配置与优化 Distributed Training Parallelism and Optimization]
 ```
 
-- **01 数据加载**:存储 → 解码 → CPU 预处理 → worker CPU 调度与内存
-- **02 数据传输与训练步开销**:GC 冻结 / pinned memory / 异步 H2D / H2D 与 collate 重叠
+- **01 数据加载**:数据初始化 → 视频解码 → 图像预处理 → worker 资源管理
+- **02 数据传输与训练步开销**:GC 冻结 / pinned memory / 异步 H2D / H2D 与 collate 重叠 / 指标与控制信号通信
 - **03 前向反向**:前向反向 / attention kernel / 编译器
-- **04 分布式训练与显存优化**:并行方法与配置 / FSDP 显存估算 / 通信重叠
+- **04 分布式训练并行配置与优化**:并行方法与配置 / FSDP 显存估算 / 通信重叠 / 梯度同步与参数管理
 
 另外两类是基础设施:
 
-- **05 训练效率测量**(贯穿 01-04):per-rank telemetry、CUDA-event 分解、MFU/HFU/OFU、固定参照跑的 regression bands — 回答"怎么知道哪一段慢"
-- **06 优化验证**(贯穿 01-04):kernel 生效与数值检查、性能对照测试、输入一致性与模型质量验证 — 回答"怎么证明一个改动真的生效、且没有破坏正确性"
+- **05 训练效率监控**(贯穿 01-04):per-rank telemetry、CUDA-event 分解、MFU/HFU/OFU、固定参照跑的 regression bands — 回答"怎么知道哪一段慢"
+- **06 优化验证**(贯穿 01-04):kernel 生效与数值检查、从微基准到完整训练的性能对照、输入一致性与模型质量验证 — 回答"怎么证明一个改动真的生效、且没有破坏正确性"
 
 
 

@@ -1,18 +1,18 @@
 ## Optimization Categories
 
 ```
-[01 Data Loading] ──CPU──► [02 Data Transfer and Step Overhead] ──H2D(CPU→GPU)──► [03 Forward & Backward] ──GPU──► [04 Distributed Training and Memory Optimization]
+[01 Data Loading] ──CPU──► [02 Data Transfer and Step Overhead] ──H2D(CPU→GPU)──► [03 Forward & Backward] ──GPU──► [04 Distributed Training Parallelism and Optimization]
 ```
 
-- **01 Data Loading**: storage → decode → CPU preprocessing → worker CPU scheduling & memory
-- **02 Data Transfer and Step Overhead**: GC freeze / pinned memory / asynchronous H2D / H2D overlap with collate
+- **01 Data Loading**: data initialization → video decode → image preprocessing → worker resource management
+- **02 Data Transfer and Step Overhead**: GC freeze / pinned memory / asynchronous H2D / H2D overlap with collate / metric and control-signal communication
 - **03 Forward & Backward**: forward-backward / attention kernels / the compiler
-- **04 Distributed Training and Memory Optimization**: parallel methods and configurations / FSDP memory estimates / communication overlap
+- **04 Distributed Training Parallelism and Optimization**: parallel methods and configurations / FSDP memory estimates / communication overlap / gradient synchronization and parameter management
 
 Two more categories are infrastructure:
 
-- **05 Efficiency Measurement** (runs through 01-04): per-rank telemetry, CUDA-event decomposition, MFU/HFU/OFU, regression bands on a fixed reference run — answers "how do you know which stage is slow"
-- **06 Optimization Validation** (runs through 01-04): kernel execution and numerical checks, controlled performance comparisons, input agreement and model-quality validation — answers "how do you prove a change actually works and didn't break correctness"
+- **05 Training Efficiency Monitoring** (runs through 01-04): per-rank telemetry, CUDA-event decomposition, MFU/HFU/OFU, regression bands on a fixed reference run — answers "how do you know which stage is slow"
+- **06 Optimization Validation** (runs through 01-04): kernel execution and numerical checks, performance comparisons from microbenchmarks to full training, and input agreement and model-quality validation — answers "how do you prove a change actually works and didn't break correctness"
 
 ## Note: Terminology
 

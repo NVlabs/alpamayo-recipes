@@ -1,29 +1,30 @@
 # 06 Optimization Validation
 
 ## Summary
+
 Techniques added continuously:
 
 1. Kernel swaps: verify execution and numerical agreement
-2. Controlled comparisons: validate performance gains
+2. Controlled comparisons: from local cost to end-to-end gains
 3. Data-level changes: validate input agreement and model quality
 
 ---
 
 ## 1. Kernel swaps: verify execution and numerical agreement
 
-**Idea**:
+**Idea**
 
 When replacing an attention kernel, fused operator or compiler backend, confirm two things separately: **the new implementation is actually called, and its results remain acceptable.** An error-free run, a faster step or similar short-run loss does not establish correctness on its own.
 
 Same-seed loss comparisons provide a quick check, but floating-point operation order can produce differences between implementations (see [PyTorch's numerical accuracy notes](https://docs.pytorch.org/docs/stable/notes/numerical_accuracy.html)). Neither “identical means inactive” nor “alternating signs mean correct” is a general decision rule.
 
-**Implementation**:
+**Implementation**
 
 1. **Confirm execution.** Check the running code, attention routing logs or a profiler to verify that the target kernel executes, rather than only appearing in the configuration.
 2. **Compare numerical results.** Fix initial model state, data order and random inputs. Compare early-step losses and check output and gradient errors on fixed inputs. Baseline repeatability provides a reference; choose tolerances for the precision and task. Even with the same seed, fix random inputs such as S2 diffusion noise and timesteps. If they cannot be fixed, use repeated experiments and model-quality evaluation rather than judging from stepwise loss differences alone.
 3. **Extend validation.** After short checks pass, look for persistent loss divergence and NaN/Inf over a longer run. Compare model quality on the same evaluation set before adoption.
 
-**Experiment data**: (internal data, for reference)
+**Experiment data** (internal data, for reference)
 
 Validation when replacing FA2 with FA3:
 
@@ -35,44 +36,43 @@ Validation when replacing FA2 with FA3:
 | FA3 actually executed | FA3-minus-FA2 loss differences stayed within ±8.5e-3 over the first 10 steps, with both signs; no persistent drift was observed over 1,000 steps |
 | Fixed-input block check | Output RMS error in the first language decoder block was 1.78e-3 |
 
-**When to use**: execution checks and numerical validation after replacing attention kernels, fused operators or compiler backends.
+**When to use**  execution checks and numerical validation after replacing attention kernels, fused operators or compiler backends.
 
 ---
 
-## 2. Controlled comparisons: validate performance gains
+## 2. Controlled comparisons: from local cost to end-to-end gains
 
-**Idea**:
+**Idea**
 
-A training speedup or slowdown may come from code changes, cluster load or node differences. Use **paired control and treatment runs under closely matched conditions**, following three steps: make the comparison fair → decompose and attribute → repeat to confirm.
+For a change to one operation, compare local timings with a microbenchmark, then measure the effect on step time with a full training A/B test.
 
-**Implementation**:
+**Implementation**
 
-1. **Make the comparison fair.** Change only the item under test; keep the remaining code, data order, seed, configuration and timing convention fixed. Where possible, run sequentially close in time on the same nodes and reverse the order to reduce environmental effects. Even within the same time window, check for bad nodes and avoid contention between concurrent jobs.
-2. **Decompose and attribute.** Compare `arrival`, forward, backward and host residual (see [item 3 of chapter 05](05_Efficiency_Measurement.md)), checking whether differences match the change's mechanism. Dataloaders can also affect forward/backward through CPU or memory contention; the affected phase alone does not establish a node problem. Evaluate dataloader changes across all steps to capture tail-latency improvements.
-3. **Repeat to confirm.** Repeat paired runs, using other nodes when needed, and check whether the direction and size of the gain are stable. If the difference is comparable to run-to-run variation, defer a speedup or regression conclusion.
+1. **Measure the operation.** Compare both versions on the same inputs. For dataloader changes, repeat with the production worker count to check for contention.
+2. **Measure full steps.** Keep data, configuration, and timing consistent except for the change under test. Run the pair close together on the same nodes where possible. A single node can run a full training A/B test. Repeat at the target scale for changes that affect cross-node communication or may behave differently at scale.
+3. **Compare metrics.** Report mean `wall clock` across all measured steps and the metric the change targets. For data loading, use `arrival` p95 and the `severe stall` rate. For compute, use forward/backward time. For memory, use peak GPU memory under the same workload. Repeat if the difference is close to run-to-run variation. See [Chapter 05](05_Efficiency_Measurement.md).
 
-**Experiment data**: (internal data, for reference)
+**Experiment data** (internal data, for reference)
 
-The decode-output preallocation investigation (see [item 1 of chapter 01](01_Data_Loading.md)) illustrates how controlled comparisons help assess optimization gains:
+**Decode-output preallocation** (see [Chapter 01, Section 2](01_Data_Loading.md))
 
 ![Left: the risk of misreading total runtime differences. Right: paired testing and phase-level analysis.](assets/06_same_window_paired_runs_and_the_node_set_confound.png)
 
-- **Left: a single comparison can mislead.** The initial test was 3.8% slower, with 95.7% of the difference in forward/backward; on other nodes, it was 8.0% faster. Since the result changed with the environment, the original slowdown cannot be attributed directly to code.
-- **Right: pair, decompose and repeat.** Compare runs close in time on the same nodes where possible, split time by phase, then repeat to check that the difference is stable and matches expectations. The figure's claim of cancellation means reducing environmental interference, not guaranteeing its elimination.
+On the left, the first test was 3.8% slower, mostly in forward/backward, but was 8.0% faster on other nodes. The right shows how to reduce this interference by pairing runs on the same nodes where possible, breaking down time by phase, and repeating the test.
 
-**When to use**: validating throughput optimizations, comparing training configurations and investigating performance regressions.
+In a separate full training A/B test (4 nodes, 32 ranks, 1,000 steps), mean time over all steps fell by 6.7%, p95 arrival skew across ranks fell by 67.5%, and severe stalls dropped from 25 to 13.
 
 ---
 
 ## 3. Data-level changes: validate input agreement and model quality
 
-**Idea**:
+**Idea**
 
 When optimizing decoding, preprocessing or data transfer, first check **whether the model receives different inputs**, then assess performance gains. If an optimization is only intended to improve speed without changing inputs, check that the old and new inputs match. If it changes input values, also validate model quality.
 
 ![Data-path validation: compare tensors when outputs should be preserved, evaluate model quality when values change, and check transfer changes at the model's consumption point.](assets/06_bitwise_invariance_gates_for_data_path_changes.png)
 
-**Implementation**:
+**Implementation**
 
 The figure groups optimizations by their effect on model inputs. Choose a validation method using its paths from top to bottom:
 
@@ -96,7 +96,7 @@ for name in ("pixel_values", "image_grid_thw", "input_ids", "attention_mask", "l
     assert torch.equal(a, b), name
 ```
 
-**Experiment data**: (internal data, for reference)
+**Experiment data** (internal data, for reference)
 
 **Path ① — chunked preprocessing:** on three input shapes, whole-batch, four-frame chunks and per-frame preprocessing passed output-equality checks.
 
@@ -109,4 +109,4 @@ for name in ("pixel_values", "image_grid_thw", "input_ids", "attention_mask", "l
 
 **Path ③ — uint8 patch transfer:** transferring uint8 patches and normalizing on the GPU must preserve the inputs ultimately received by the model. Model inputs from the old and new paths were identical on eight real S2 samples. A separate check over all 256 uint8 values (0–255) confirmed identical CPU and GPU normalization results. The first check validates the full data path; the second checks normalization. These establish input agreement, not transfer speedup.
 
-**When to use**: optimizing decoding, preprocessing, caching, batch organization or data transfer. Check input agreement first, validate model quality when values change, and measure performance separately.
+**When to use**  optimizing decoding, preprocessing, caching, batch organization or data transfer. Check input agreement first, validate model quality when values change, and measure performance separately.
