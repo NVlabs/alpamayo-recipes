@@ -92,6 +92,26 @@ Notes:
 
 **Use when**: dataset initialization is slow at training startup or resume, with most of the cost in metadata reads, filtering or index construction.
 
+### Sampler initialization: compute sampling boundaries in batches
+
+Dataset initialization reads metadata and filters the available samples. Sampler initialization organizes sample indices by URL, clip, and sample to prepare each worker’s sampling order. The old path repeatedly looked up boundaries during shuffling and repeated validation when building traversal segments recursively. The revised path validates the hierarchy once when constructing the sampler, computes boundary indices in batches, and reuses them. When a level matches the top-level boundaries, it reuses the shuffled top-level boundaries. With dataset caching disabled at a level, traversal keeps one active child segment at a time there.
+
+**Implementation** (simplified example)
+
+```python
+import numpy as np
+
+# At sampler construction, find all URL boundary positions in the clip boundary array.
+start_indices = np.searchsorted(clip_bounds, url_bounds, side="left")
+end_indices = np.searchsorted(clip_bounds, url_bounds, side="right")
+
+# After shuffling URLs, retrieve the matching clip boundaries by index.
+url_id = shuffled_url_order[0]
+clip_boundaries = clip_bounds[start_indices[url_id] + 1 : end_indices[url_id + 1]]
+```
+
+**Experimental data** (internal reference data) On the full S1 data mixture, `get_worker_samplers()` time to build samplers for 10 workers fell from **230.2 s to 5.2 s**.
+
 ---
 
 **Video decoding flow**  Select the cameras and how to decode them in parallel, then select each camera’s frames, locate the preceding keyframe, decode forward, and write the requested frames directly into the output tensor.
@@ -568,7 +588,9 @@ Notes:
 
 **Idea**
 
-The decoder produces uint8 frames. The old path converted each full-resolution frame to float32 before resizing, making the resize input four times larger. The new path resizes the uint8 frame first, then converts and normalizes the smaller result. Resize moves fewer bytes and conversion touches fewer pixels, reducing CPU preprocessing work in the dataloader workers.
+The decoder produces uint8 frames. The old path converted full-resolution frames to float32 before resizing, making the resize input four times larger. To avoid allocating one large temporary float32 tensor for multiple frames, an earlier approach converted and resized one frame at a time and kept the remaining operations batched.
+
+The uint8 path resizes first, then converts and normalizes the smaller frames. It replaced the per-frame approach by eliminating full-resolution float32 temporaries and reducing the amount of data passed to resize.
 
 ![The uint8 path resizes before conversion to float and matches the inference processor for the tested inputs.](assets/01_resize_as_uint8_before_converting_to_float.png)
 

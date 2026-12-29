@@ -270,3 +270,7 @@ def unshard_with_resident_copies(group, orig_unshard, async_op=False):
 - **再跨步复用副本**：两边都使用已分组的布局和更新后的 dataloader。每步取最后收到 batch 的 rank 在 batch 到达后的 `fwd_bwd_time_s`，再取中位数。这个指标下降 **5.5%**，峰值显存比该组对照低 **2.2 GiB**。端到端收益需用 `wall clock` 单独衡量。
 
 **适用场景**：`dp_shard=1`，例如冻结大 backbone、只训练小 head，且每步计算较短。按 [05 章第 1、10 项](05_Efficiency_Measurement_cn.md) 先看 `arrival`，再查 CPU trace 中 FSDP hook、权重拷贝和副本重建是否占时。在确认有显存余量后，按 [05 章第 2 项](05_Efficiency_Measurement_cn.md) 对比全步 `wall clock` 均值，同时记录设备显存峰值和 `arrival`。如果局部耗时下降但数据等待上升，先看整体一步到底省了多少。
+
+### 延伸：`dp_shard > 1` 时预取下一层参数
+
+权重分散在多个 rank 上时，按前向执行顺序，在当前 FSDP 单元计算期间提前发起下一单元的参数 `all-gather`。下一单元开始时，只需等待尚未完成的通信。上面的参数常驻针对 `dp_shard=1`，通过复用本地副本省掉重复准备；参数预取则把跨 rank 通信提前，用当前层的计算覆盖部分等待时间。生产规模的收益仍待验证。

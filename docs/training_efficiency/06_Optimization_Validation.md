@@ -20,7 +20,7 @@ Same-seed loss comparisons provide a quick check, but floating-point operation o
 
 **Implementation**
 
-1. **Confirm execution.** Check the running code, attention routing logs or a profiler to verify that the target kernel executes, rather than only appearing in the configuration.
+1. **Confirm execution.** Check the running code, attention routing logs, or a profiler to verify that the target kernel executes. Change only the target module’s configuration. For a temporary compiler workaround, disable only the optimization that triggers the issue, verify that the setting took effect, and measure full-step time again.
 2. **Compare numerical results.** Fix initial model state, data order and random inputs. Compare early-step losses and check output and gradient errors on fixed inputs. Baseline repeatability provides a reference; choose tolerances for the precision and task. Even with the same seed, fix random inputs such as S2 diffusion noise and timesteps. If they cannot be fixed, use repeated experiments and model-quality evaluation rather than judging from stepwise loss differences alone.
 3. **Extend validation.** After short checks pass, look for persistent loss divergence and NaN/Inf over a longer run. Compare model quality on the same evaluation set before adoption.
 
@@ -44,13 +44,18 @@ Validation when replacing FA2 with FA3:
 
 **Idea**
 
-For a change to one operation, compare local timings with a microbenchmark, then measure the effect on step time with a full training A/B test.
+**Diagnose the bottleneck first.** Use the [step timing breakdown in Chapter 05](05_Efficiency_Measurement.md) to identify the slow phase. Pick one possible cause and change one condition to see whether the metric moves as predicted. If an existing environment variable or config option can test that explanation, use it for a short run and verify that the relevant processes picked up the new setting. For example, if you suspect too many workers are slowing the forward pass, keep prefetch depth and all other settings fixed and increase the worker count in steps. Check whether forward time rises at every setting or jumps at a particular count. If the worker count changes and forward time stays about the same, investigate another cause. See [01.15: worker count and prefetch depth](01_Data_Loading.md#15-dataloader-resource-management-tune-worker-count-and-prefetch-depth).
+
+**Then measure the gain.** Once you have chosen an optimization, compare local timings with a microbenchmark, then use a full training A/B test to measure the effect on step time.
 
 **Implementation**
 
-1. **Measure the operation.** Compare both versions on the same inputs. For dataloader changes, repeat with the production worker count to check for contention.
-2. **Measure full steps.** Keep data, configuration, and timing consistent except for the change under test. Run the pair close together on the same nodes where possible. A single node can run a full training A/B test. Repeat at the target scale for changes that affect cross-node communication or may behave differently at scale.
-3. **Compare metrics.** Report mean `wall clock` across all measured steps and the metric the change targets. For data loading, use `arrival` p95 and the `severe stall` rate. For compute, use forward/backward time. For memory, use peak GPU memory under the same workload. Repeat if the difference is close to run-to-run variation. See [Chapter 05](05_Efficiency_Measurement.md).
+1. **Measure the operation.** Time both versions on the same inputs. For dataloader changes, repeat with the production worker count to check for contention.
+2. **Measure full steps.** Keep the other settings, data, and timing method fixed. Run the training A/B pair close together on the same nodes where possible. A single node can measure the full-step effect. Repeat at the target scale if cross-node communication or other scale effects matter.
+
+   After changing the model, batch size, or parallel configuration, use the metrics below to find the new bottleneck. Retest data-loading optimizations first when data waits are substantial, or compute optimizations first when forward and backward compute dominate. Check GPU memory headroom when increasing batch size or changing sharding.
+
+3. **Compare metrics.** Use mean `wall clock` across all measured steps to judge the full-step effect. Check `arrival` p95 and the `severe stall` rate for data loading, forward and backward times for compute, and peak GPU memory under the same workload for memory use. Repeat if the difference is close to run-to-run variation. For timing and diagnostics, see [Chapter 05, items 1, 2, 3, and 11](05_Efficiency_Measurement.md).
 
 **Experiment data** (internal data, for reference)
 
@@ -109,4 +114,4 @@ for name in ("pixel_values", "image_grid_thw", "input_ids", "attention_mask", "l
 
 **Path ③ — uint8 patch transfer:** transferring uint8 patches and normalizing on the GPU must preserve the inputs ultimately received by the model. Model inputs from the old and new paths were identical on eight real S2 samples. A separate check over all 256 uint8 values (0–255) confirmed identical CPU and GPU normalization results. The first check validates the full data path; the second checks normalization. These establish input agreement, not transfer speedup.
 
-**When to use**  optimizing decoding, preprocessing, caching, batch organization or data transfer. Check input agreement first, validate model quality when values change, and measure performance separately.
+**When to use** When optimizing decoding, preprocessing, caching, batch organization, or data transfer, check input agreement first, validate model quality when values change, and measure performance separately.

@@ -13,6 +13,7 @@ Techniques added continuously:
 7. Backward recomputation and memory allocation: fix gradient NaNs and GPU OOMs
 8. Image encoder: reuse interpolation and RoPE data for matching patch grids to avoid recomputation
 9. Skip the VLM’s `lm_head` to reduce peak memory when training only the action expert
+10. Forward execution order: run the backbone and action expert layer by layer to avoid the full KV-cache handoff
 
 ---
 
@@ -336,6 +337,8 @@ The top row illustrates the order of gradient writes, and the bottom row illustr
 - **NaN gradients in backward.** Activation checkpointing recomputes part of the forward during backward. In this case, the token embedding and `lm_head` shared weights. With reentrant checkpointing, the second gradient write arrived while communication on the first contribution was still in flight. With `use_reentrant=False`, both writes completed before that communication in this run.
 - **Out of memory inside attention.** `allocated` measures memory occupied by live PyTorch tensors. `reserved` includes memory the allocator holds for reuse. In this run, reserved memory approached 99% of device capacity and the attention kernel's direct CUDA allocation failed. When variable batch or sequence lengths create fragmentation, test `expandable_segments`, which lets allocator segments grow as needed. See the [PyTorch CUDA memory-management documentation](https://docs.pytorch.org/docs/2.8/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf).
 
+**Loss stability.** Z-loss (an auxiliary penalty on the softmax normalizer) applies `logsumexp` across the vocabulary first, then casts the one result per token to FP32, avoiding an FP32 copy of the full logits tensor. Logit capping (a smooth limit on vocabulary scores) uses `tanh` to keep the scores within a set range before cross-entropy.
+
 **Implementation example**
 
 ```python
@@ -440,3 +443,58 @@ This path is selected automatically when only the expert trains and the VLM is f
 32B stage 2, single-node FSDP8, batch 2. Both runs used eager mode and differed only in whether they skipped `lm_head`. Peak device memory per GPU fell by 3.06 GiB. The frozen backbone still runs, so forward and backward time fell only slightly.
 
 **When to use** Only the AE trains, and the frozen VLM only needs to supply KV cache and position metadata. Capture a memory trace as described in [Chapter 05, item 10](05_Efficiency_Measurement.md) to measure the cost of the vocabulary logits. After the change, compare the AE’s outputs, loss, and gradients.
+
+---
+
+## 10. Forward execution order: run the backbone and action expert layer by layer to avoid the full KV-cache handoff
+
+**Idea**
+
+The original path ran the backbone through all its layers and saved each layer’s KV cache. It cropped the cache to the context the action expert could see, then ran the expert in a second pass. The Alpamayo3 fused path keeps each stream’s own layers and weights and runs them together in one loop, layer by layer. The expert can read the backbone’s context keys and values at the same layer. This lets the two streams share an activation checkpointing unit at each depth and supports variable-length sequence packing and expert tensor parallelism.
+
+Section 9 skips the `lm_head` vocabulary projection while keeping the KV-cache handoff. This optimization changes the execution order of the two streams.
+
+**Implementation** (frozen backbone and expert-only training, with input preparation and loss omitted)
+
+The fused path also supports joint training of the backbone and expert.
+
+Before:
+```python
+# Run the entire backbone, then crop the cache to the context visible to the expert.
+with torch.no_grad():
+    vlm_outputs = self.vlm.model(**tokenized_data, use_cache=True)
+vlm_outputs.past_key_values.crop(prefix_end)
+cache_attention_mask = tokenized_data["attention_mask"][:, :prefix_end]
+expert_outputs = self.expert(
+    traj_data=traj_data,
+    vlm_outputs=vlm_outputs,
+    cache_attention_mask=cache_attention_mask,
+)
+```
+
+After:
+```python
+vlm_stream, vlm_context = self._build_vlm_stream(tokenized_data, frozen=True)
+expert_stream, future_traj_data = self._build_expert_stream(
+    traj_data, traj_rows, tokenized_data["input_ids"], vlm_context
+)
+# Each layer projects Q/K/V for both streams. The expert uses the backbone prefix and its own K/V.
+outputs = run_mot_layers(
+    [vlm_stream, expert_stream],
+    fused_layers=self._fused_mot_layers,
+    attn_impl=self._mot_attn_impl,
+)
+```
+
+**Experiment data** (internal data, for reference)
+
+Single-node FSDP8 comparison. Times are the medians reported in the original experiment.
+
+| Configuration | Original path | Fused layer loop |
+|---|---:|---:|
+| Stage 1, compiled | 2.30 s | 1.82 s (1.26×) |
+| Stage 2 | 1.39 s | 1.19 s (1.17×) |
+
+The stage 1 comparison runs only the backbone. Stage 2 uses the two-stream flow shown above.
+
+**When to use** Consider this when the KV-cache handoff between the backbone and expert limits activation checkpointing, sequence packing, or expert tensor parallelism. Compare outputs and gradients on fixed inputs before measuring training time.

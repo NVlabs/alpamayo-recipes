@@ -270,3 +270,7 @@ def unshard_with_resident_copies(group, orig_unshard, async_op=False):
 - **Then reuse copies across steps.** Both runs used the grouped layout and the updated dataloader. For each step, take the `fwd_bwd_time_s` on the last rank to receive its batch, then report the median across steps. This metric fell by **5.5%** and peak device memory fell by **2.2 GiB** against this pair's baseline. Use wall clock to measure any end-to-end gain separately.
 
 **Use when** `dp_shard=1` and compute per step is short, as when training a small head on a frozen backbone. Check `arrival` first, then use a CPU trace to see whether FSDP hooks, weight copies and rebuilding copies are expensive. See [chapter 05, items 1 and 10](05_Efficiency_Measurement.md). If there is memory headroom, compare mean whole-step wall clock using [chapter 05, item 2](05_Efficiency_Measurement.md), and record peak device memory and `arrival`. If the local work gets faster and data waits increase, use whole-step time to judge the gain.
+
+### Prefetch the next layer’s parameters when `dp_shard > 1`
+
+When weights are sharded across ranks, follow the forward execution order and start the next FSDP unit’s parameter `all-gather` while the current unit computes. When the next unit starts, it waits only for any unfinished communication. The resident-parameter approach above reuses local copies when `dp_shard=1`. Prefetching starts cross-rank communication earlier so current-layer compute can cover part of the wait. The benefit at production scale still needs validation.

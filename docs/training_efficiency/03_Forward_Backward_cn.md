@@ -13,6 +13,7 @@
 7. 反向重算与显存分配：修复梯度 NaN 和 GPU OOM
 8. Image encoder：复用相同 patch 网格的插值和 RoPE 数据，减少重复计算
 9. 只训练 action expert 时跳过 VLM 的 `lm_head`，降低显存峰值
+10. 前向计算顺序：逐层融合 backbone 和 action expert，省去整套 KV cache 交接
 
 ---
 
@@ -335,6 +336,8 @@ PyTorch 2.8，两组均开启编译，使用 4 个八卡节点跑 1,000 步。�
 - **反向梯度 NaN**：activation checkpointing 在 backward 时重算部分前向。这个案例中，token embedding 与 `lm_head` 共享权重。重入式重算使第二份梯度写入时，第一次梯度通信还在进行。改用非重入模式（`use_reentrant=False`）后，两份梯度在这次通信前就都已写入。
 - **attention kernel OOM**：`allocated` 是 PyTorch 活跃张量占用，`reserved` 还包含分配器留着复用的空间。案例中 `reserved` 接近设备显存的 99%，attention kernel 直接向 CUDA 申请显存失败。如果是 batch 或序列长度变化造成的碎片，可测试 `expandable_segments`。它让分配段按需增长，减少难以复用的小块空闲显存。[PyTorch CUDA 内存管理文档](https://docs.pytorch.org/docs/2.8/notes/cuda.html#optimizing-memory-usage-with-pytorch-cuda-alloc-conf)
 
+**补充：loss 数值稳定性。** 计算 Z-loss（约束 softmax 归一化项的附加损失）时，先沿词表维度做 `logsumexp`，再把每个 token 归约得到的一个值转成 FP32，避免为整块 logits 创建 FP32 副本。Logit cap（词表分数的软限幅）则在计算交叉熵前，用 `tanh` 把分数平滑限制在设定范围内。
+
 **实现示例**
 
 ```python
@@ -439,3 +442,58 @@ with torch.no_grad():
 32B 阶段二，单节点 FSDP8、batch 2，两组均用 eager，只调整是否跳过 `lm_head`。每 GPU 峰值设备显存降低 3.06 GiB。冻结的 backbone 仍要运行，前后向耗时仅小幅下降。
 
 **适用场景** 只训练 AE，且冻结的 VLM 只需提供 KV cache 和位置数据。按 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 采集显存 trace，确认词表 logits 的开销。改动后对比 AE 的输出、loss 和梯度。
+
+---
+
+## 10. 前向计算顺序：逐层融合 backbone 和 action expert，省去整套 KV cache 交接
+
+**思路**
+
+原来 backbone 先跑完所有层，保存每层的 KV cache。裁出 action expert 需要的上下文后，expert 再单独跑一遍。Alpamayo3 的融合路径保留两路各自的层和权重，把两段先后执行的前向改成在同一个循环里逐层一起跑。这样 expert 在当前层就能读取 backbone 的上下文 K/V，同一层的两路计算可以一起做激活重算，也支持变长序列拼接和 expert 的张量并行。
+
+第 9 项省掉的是 `lm_head` 的词表投影，backbone 和 expert 仍通过 KV cache 交接。这里改的是两者的执行顺序。
+
+**实现**（以冻结 backbone、只训练 expert 的路径为例，省略输入准备和 loss）
+
+逐层融合也支持 backbone 和 expert 联合训练。
+
+改动前:
+```python
+# backbone 先完整运行，裁出 expert 可见的上下文。
+with torch.no_grad():
+    vlm_outputs = self.vlm.model(**tokenized_data, use_cache=True)
+vlm_outputs.past_key_values.crop(prefix_end)
+cache_attention_mask = tokenized_data["attention_mask"][:, :prefix_end]
+expert_outputs = self.expert(
+    traj_data=traj_data,
+    vlm_outputs=vlm_outputs,
+    cache_attention_mask=cache_attention_mask,
+)
+```
+
+改动后:
+```python
+vlm_stream, vlm_context = self._build_vlm_stream(tokenized_data, frozen=True)
+expert_stream, future_traj_data = self._build_expert_stream(
+    traj_data, traj_rows, tokenized_data["input_ids"], vlm_context
+)
+# 同一层先计算两路 Q/K/V。expert 用本层的 backbone 前缀和自己的 K/V。
+outputs = run_mot_layers(
+    [vlm_stream, expert_stream],
+    fused_layers=self._fused_mot_layers,
+    attn_impl=self._mot_attn_impl,
+)
+```
+
+**实验数据**（内部数据供参考）
+
+单节点 FSDP8 对照，耗时为原实验记录的中位数。
+
+| 配置 | 原有路径 | 逐层融合路径 |
+|---|---:|---:|
+| 阶段一，开启编译 | 2.30 s | 1.82 s（1.26 倍） |
+| 阶段二 | 1.39 s | 1.19 s（1.17 倍） |
+
+阶段一对照只运行 backbone。阶段二对应上面的两路融合流程。
+
+**适用场景** backbone 和 expert 通过 KV cache 分两段执行，且这条交接路径限制了激活重算、序列拼接或 expert 张量并行。改动后用固定输入对照两条路径的输出和梯度，再测训练耗时。

@@ -92,6 +92,26 @@ def read_metadata(metadata_path):
 
 **适用场景**:训练启动或恢复时，数据集初始化耗时较长，且主要开销来自元数据读取、过滤或索引构建。
 
+### 延伸：批量计算采样边界，缩短 sampler 初始化
+
+Dataset 初始化负责读元数据、筛出可用样本。Sampler 初始化则按 URL → 视频片段 → 样本组织索引，给每个 worker 准备取样顺序。旧流程在打乱顺序时反复逐段查找边界，并在递归创建采样段时重复校验。改后在构造 sampler 时校验一次、批量查好边界，之后直接复用索引。某层边界与顶层相同时，直接复用打乱后的顶层边界。数据缓存关闭时，该层一次只保留一个活跃子段。
+
+**实现**（简化示例）
+
+```python
+import numpy as np
+
+# 构造 sampler 时，批量查找 URL 边界在下层边界数组中的位置。
+start_indices = np.searchsorted(clip_bounds, url_bounds, side="left")
+end_indices = np.searchsorted(clip_bounds, url_bounds, side="right")
+
+# 打乱 URL 顺序后，直接取出对应片段的边界，省去逐段查找。
+url_id = shuffled_url_order[0]
+clip_boundaries = clip_bounds[start_indices[url_id] + 1 : end_indices[url_id + 1]]
+```
+
+**实验数据**（内部数据供参考） 在完整 S1 数据混合上，为 10 个 worker 构建 sampler 的 `get_worker_samplers()` 耗时从 **230.2 s 降到 5.2 s**。
+
 ---
 
 **视频解码流程**　先确定要读取的相机和并发方式，再为每个相机选帧，查找目标帧之前的关键帧，从那里开始解码，并把所需帧直接写入输出张量。
@@ -566,7 +586,9 @@ eval_sample = process_sample(eval_raw_sample)
 
 **思路**
 
-视频解码后得到的是 uint8 图像。原来先把整张原图转成 float32 再做 resize，输入大小随之变成 4 倍。改动后，把浮点转换和归一化放到 resize 之后。这样送入 resize 的图像数据更少，之后也只需转换缩小后的像素，减少了 worker 的 CPU 预处理开销。
+视频解码后得到的是 uint8 图像。原来先把原图转成 float32 再做 resize，输入大小变成 4 倍。为了避免一次为多帧原图分配一块大的 float32 临时张量，早期方案逐帧转换和 resize，缩放后的操作仍批量处理。
+
+后来改为先用 uint8 做 resize，再转换并归一化缩小后的图像。这样省掉了原分辨率的 float32 临时张量，送入 resize 的数据也更少，因此替代了早期的逐帧方案。
 
 ![uint8 路径先缩放再转浮点，测试输入的结果与推理处理器一致。](assets/01_resize_as_uint8_before_converting_to_float.png)
 
