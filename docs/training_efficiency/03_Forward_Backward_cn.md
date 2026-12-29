@@ -449,7 +449,7 @@ with torch.no_grad():
 
 **思路**
 
-原来 backbone 先跑完所有层，保存每层的 KV cache。裁出 action expert 需要的上下文后，expert 再单独跑一遍。Alpamayo3 的融合路径保留两路各自的层和权重，把两段先后执行的前向改成在同一个循环里逐层一起跑。这样 expert 在当前层就能读取 backbone 的上下文 K/V，同一层的两路计算可以一起做激活重算，也支持变长序列拼接和 expert 的张量并行。
+原来 backbone 先跑完所有层，保存每层的 KV cache。裁出 action expert 需要的上下文后，expert 再单独跑一遍。的融合路径保留两路各自的层和权重，把两段先后执行的前向改成在同一个循环里逐层一起跑。这样 expert 在当前层就能读取 backbone 的上下文 K/V，同一层的两路计算可以一起做激活重算，也支持变长序列拼接和 expert 的张量并行。
 
 第 9 项省掉的是 `lm_head` 的词表投影，backbone 和 expert 仍通过 KV cache 交接。这里改的是两者的执行顺序。
 
