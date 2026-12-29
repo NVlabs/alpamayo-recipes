@@ -54,7 +54,7 @@ FA2 替换为 FA3 的验证案例：
 
 **实验数据**（内部数据供参考）
 
-**解码输出预分配**（见 [01 章第 2 项](01_Data_Loading_cn.md)）
+**解码输出预分配**（见 [01 章第 7 项](01_Data_Loading_cn.md)）
 
 ![左图展示直接比较总耗时的误判风险；右图展示配对测试和分阶段分析的方法。](assets/06_same_window_paired_runs_and_the_node_set_confound.png)
 

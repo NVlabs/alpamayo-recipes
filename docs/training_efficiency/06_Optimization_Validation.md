@@ -54,7 +54,7 @@ For a change to one operation, compare local timings with a microbenchmark, then
 
 **Experiment data** (internal data, for reference)
 
-**Decode-output preallocation** (see [Chapter 01, Section 2](01_Data_Loading.md))
+**Decode-output preallocation** (see [Chapter 01, Section 7](01_Data_Loading.md))
 
 ![Left: the risk of misreading total runtime differences. Right: paired testing and phase-level analysis.](assets/06_same_window_paired_runs_and_the_node_set_confound.png)
 

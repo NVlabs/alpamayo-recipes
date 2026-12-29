@@ -4,15 +4,25 @@
 
 优化项持续更新，按以下数据处理链路整理：
 
-**数据初始化 → 视频解码 → 图像预处理 → worker 资源管理**
+**数据初始化 → 视频解码 → 图像预处理 → Dataloader 资源与内存管理 → GPU 预处理**
 
 1. 数据初始化：减少元数据加载与处理开销
-2. 视频解码：预先分配每帧数据内存占用，实现一次解码内存搬运
-3. 视频解码：多相机按需加载(lazy initialization)
-4. 视频解码：相机解码线程并发 `camera_decode_max_concurrency`
-5. 图像预处理：删除无用原始帧，减少内存占用与传输开销
-6. 图像预处理：传输 uint8 patch，在 GPU 上归一化
-7. worker 资源管理：为 worker 与 trainer 划分独立物理核
+2. 视频解码：先选相机，按需打开视频
+3. 视频解码：将选中的相机分组并发解码（`camera_decode_max_concurrency`）
+4. 视频解码：在解码前按各相机配置选帧，减少多余解码
+5. 视频解码：利用 MP4 自带的索引找关键帧，减少读盘开销
+6. 视频解码：从关键帧开始解码，复用缓存中的读取器
+7. 视频解码：提前分配输出张量，减少整批拷贝
+8. 图像预处理：删除无用原始帧，减少内存占用与传输开销
+9. 图像预处理：先用 uint8 缩放，再转浮点
+10. 图像预处理：传输 uint8 patch，在 GPU 上归一化
+11. Dataloader 资源管理：减少每个样本的重复工作
+12. Dataloader 资源管理：为 worker 与 trainer 划分独立物理核
+13. Dataloader 资源管理：实测 worker 数和预取深度
+14. Dataloader 内存管理：筛选辅助表并保留列式格式
+15. Dataloader 内存管理：各 DP rank 只保留所需元数据，减少主机内存占用
+16. GPU 预处理：用 NVDEC 解码，帧留在 GPU
+17. GPU 预处理：在 GPU 上做图像校正和 resize
 
 ---
 
@@ -84,53 +94,13 @@ def read_metadata(metadata_path):
 
 ---
 
-## 2. 视频解码：预先分配每帧数据内存占用，实现一次解码内存搬运
+**视频解码流程**　先确定要读取的相机和并发方式，再为每个相机选帧，查找目标帧之前的关键帧，从那里开始解码，并把所需帧直接写入输出张量。
+
+## 2. 视频解码：先选相机，按需打开视频
 
 **思路**:
 
-![改动前:每帧解码结果先存进列表(4个橙色block),再用torch.stack整体拷贝成输出tensor(4个蓝色block)——峰值内存是两份全量拷贝。改动后:decode直接把每一帧.copy_()写进第一帧解码时就分配好的输出buffer对应槽位,同一时刻只有"一个输出block+一帧在途",没有第二份全量拷贝。](assets/01_preallocate_the_decode_output.png)
-
-第一帧解码出来时就直接申请好最终的`[N, H, W, 3]`连续buffer,后续每帧解码完直接`.copy_()`写进它在buffer里该在的位置,不再需要"先分散存、最后再stack"这两步。
-
-**收益**:(内部benchmark供参考) 独立测:loader吞吐 **+33.9%**,stall负担 **−82.7%**,单样本加载 −20~30%。
-
-**实现**:
-
-改动前:
-```python
-collected: dict[int, torch.Tensor] = {}
-# 解码循环里,每解出一帧就存进字典
-collected[cur_frame_idx] = torch.as_tensor(frame.to_ndarray(format="rgb24"))
-...
-# 全部解码完后,按顺序取出、再 stack 成一个大tensor
-collected = [collected[i] for i in unique_frame_idxs]
-tensors = torch.stack(collected)
-```
-
-改动后:
-```python
-output_slots = {frame_idx: i for i, frame_idx in enumerate(unique_frame_idxs)}
-tensors: torch.Tensor | None = None
-
-# 解码循环里
-frame_tensor = torch.as_tensor(frame.to_ndarray(format="rgb24"))
-if tensors is None:
-    # 第一帧解码出来时,才知道frame的shape,这时候一次性申请好最终大小的buffer
-    tensors = frame_tensor.new_empty((len(unique_frame_idxs), *frame_tensor.shape))
-if tuple(frame_tensor.shape) != tuple(tensors.shape[1:]):
-    raise ValueError("解码帧尺寸与输出 buffer 不一致")
-tensors[output_slots[cur_frame_idx]].copy_(frame_tensor)  # 直接原地拷进最终位置
-```
-
-示例显式检查帧尺寸，避免 `copy_()` 的广播行为掩盖尺寸不一致；验证时可临时让 `torch.stack` 抛错，确认解码路径不再调用它。
-
-**适用场景**:不局限于视频解码——任何时候看到一个循环在**不断往列表/字典里塞tensor,最后再统一调一次`stack`/`cat`**,都可以套用这个思路:提前知道最终大小 → 一次性分配好buffer → 循环里直接写进对应位置,省掉最后那次多余的整体拷贝。
-
----
-
-## 3. 视频解码：多相机按需加载(lazy initialization)
-
-**思路**:
+视频解码的第一步是确定当前样本需要哪些相机视角。
 
 ![改动前:6个相机在clip admission阶段全部open+index,其中cam5/cam6(橙色)是没被选中的,做的是白工。改动后:6个相机只在第一次真正decode时才open+index,cam1-4(蓝色,被选中)在首次decode时才做这些工作,cam5/cam6(灰色,未选中)永远不会被打开或解码。单节点CPU测:单样本加载 1.640→1.475s(−10.1%);204次容器读取消除90次(−44%)。](assets/01_open_only_the_selected_cameras.png)
 
@@ -211,9 +181,11 @@ admission阶段现在只是把6个 `DeferredVideoReader`(不含文件句柄)塞�
 
 ---
 
-## 4. 视频解码：相机解码线程并发 `camera_decode_max_concurrency`
+## 3. 视频解码：将选中的相机分组并发解码（`camera_decode_max_concurrency`）
 
 **思路**:
+
+选定相机后，worker 再决定串行处理这些相机，还是分组并发解码。
 
 ![改动前(cap=1):worker线程顺序解码cam1-6,6个camera-decode的wall time串成一条线。改动后(cap=2):worker线程解cam1/3/5,复用的helper线程并发解cam2/4/6,两路相机解码可重叠,减少样本等待时间,实际收益取决于负载与资源争用。S2 6-worker场景:severe steps 18.27%→10.00%,mean 1.784→1.530s/step;S1同节点配对:severe负担−33%~−45%,干净路径代价+1.6%。](assets/01_bounded_decode_overlap_for_latency_tails.png)
 
@@ -293,7 +265,208 @@ for start in range(0, len(camera_order), group_size):
 
 ---
 
-## 5. 图像预处理：删除无用原始帧，减少内存占用与传输开销
+## 4. 视频解码：在解码前按各相机配置选帧，减少多余解码
+
+**思路**
+
+相机分组后，真正解码前还要确定每台相机需要哪些帧。在 Alpamayo 2 Edge 的六相机 SFT 配置中，不同视角保留的时间上下文不同。前向广角和前向长焦各取 5 帧，其余四个视角各取 3 帧，每个相机都包含当前帧，合计 22 帧。各相机从同一组候选时刻中取各自需要的帧。原流程让每个相机都按完整的候选时刻取帧，再由图像处理器丢掉多余帧。改后，dataset 在解码前把各相机需要的时刻传给 reader，模型收到的帧与原流程一致。
+
+![改动前每个样本请求解码 36 帧，随后丢弃 14 帧。改动后各相机按自己的时间戳请求，两条路径都给模型 22 帧。](assets/01_decode_only_the_frames_each_camera_keeps_open.png)
+
+图里的 36 → 22 是 dataset 请求的帧数。视频解码器仍要处理目标帧依赖的中间帧。
+
+**实现**（实验路径）
+
+改动前:
+```python
+# dataset：所有相机共用完整的候选时间戳 t0s。
+if len(readers) == 2:
+    samples = _decode_camera_pair(readers[0], readers[1], t0s)
+else:
+    samples = (_decode_camera(readers[0], t0s),)
+image_data.update(zip(camera_names, samples, strict=True))
+
+# 图像处理器的 process_images：解码后按相机索引选帧。
+selected = config.frame_indices_by_camera.get(camera)
+if selected is not None:
+    images[index] = images[index][selected]
+    timestamps[index] = timestamps[index][selected]
+    camera_indices[index] = camera_indices[index][selected]
+```
+
+改动后:
+```python
+# dataset：先用 frame_indices_by_camera 选出各相机需要的时间戳。
+# 此配置只支持当前及历史帧。未配置的相机沿用完整时间戳。
+camera_t0s = [self.camera_t0s(camera_name, t0s) for camera_name in camera_names]
+# 解码调用传各相机的 camera_t0s，替代共用的 t0s。
+if len(readers) == 2:
+    samples = _decode_camera_pair(readers[0], readers[1], camera_t0s[0], camera_t0s[1])
+else:
+    samples = (_decode_camera(readers[0], camera_t0s[0]),)
+image_data.update(zip(camera_names, samples, strict=True))
+# process_images 移除了原来的按相机选帧代码，直接处理已选帧。
+```
+
+**实验数据**（内部数据供参考）
+
+完整训练用 4 节点、每 rank 10 个 worker，运行 600 步。平均 `wall clock` 取第 21–600 步。
+
+| 指标 | 改动前：解码后选帧 | 改动后：解码前按相机选帧 |
+|---|---:|---:|
+| 单进程读取一个样本 | 1,557 ms | 956 ms |
+| 平均 `wall clock` | 1.457 s/step | 1.214 s/step |
+
+**适用场景** 训练样本在解码后还会按相机丢帧。先比较每个样本请求的帧数和模型收到的帧数，再用 [05 章的 dataloader harness](05_Efficiency_Measurement_cn.md) 和完整训练 A/B 验证收益。
+
+---
+
+## 5. 视频解码：利用 MP4 自带的索引找关键帧，减少读盘开销
+
+**思路**
+
+确定各相机要取哪些帧后，读取器先在各自的视频里找到目标之前最近的关键帧。原来为了找到这个位置，打开 MP4 时会扫完整个文件的压缩数据包，建立关键帧表。改动后，先把目标帧号换算成视频流时间戳，再用 MP4 自带的索引跳到附近的关键帧并检查数据包。这样通常只需读取索引和解码目标帧所需的数据，索引不可靠时才回退到扫包。按路径打开的视频在解码后会关闭文件，下次取帧时再打开。
+
+![改动前扫描所有包，改动后读取 MP4 索引和目标帧所在的帧组。](assets/01_look_up_key_frames_in_the_container_index_and_release_the_fi.png)
+
+**实现**（示意）
+
+改动前:
+```python
+# 初始化时扫描所有数据包，记录关键帧时间戳。
+key_pts = []
+for pkt in self.container.demux(self.stream):
+    if pkt.is_keyframe and pkt.pts is not None:
+        key_pts.append(pkt.pts)
+key_pts.sort()
+# 解码之间，缓存中的读取器继续持有文件句柄。
+```
+
+改动后:
+```python
+# 1. 固定帧率下，目标帧号换算为视频流的显示时间戳（PTS）。
+target_pts = self.start_time_pts + self.pts_per_frame * frame_idx
+
+# 2. _key_pts_before 用 MP4 索引向更早的时间查找关键帧。
+self.container.seek(int(target_pts), any_frame=False, backward=True, stream=self.stream)
+
+# 3. 检查定位后第一个带 PTS 的包。确认是关键帧才返回其 PTS。
+packet = next(p for p in self.container.demux(self.stream) if p.pts is not None)
+if packet.is_keyframe:
+    return int(packet.pts)
+# 索引查不到或定位到非关键帧时，回退到全文件扫包。
+```
+
+```python
+# 解码结束后，按路径打开的 reader 在 finally 中释放文件句柄。
+if self._path is not None:
+    self._release_container()
+```
+
+**实验数据**（内部数据供参考）
+
+- 以取 4 帧为例，旧 reader 会读取整个 20–40 MB 的 MP4 文件，改用索引后读量估算为 1–2 MB。
+- 在四组测试视频中，直接从文件解码与先把 MP4 字节读入内存再解码，取相同帧号得到的像素完全一致。
+- 2B 阶段二、4 节点的端到端耗时从 1.083 降到 0.820 s/step，这是第 11 项中四项 worker 改动的组合结果。
+
+**适用场景** 取少量帧却读了整个文件，或某个节点的 forward 在运行中逐渐变慢、其他 rank 在等它。先用 [05 章的 dataloader harness](05_Efficiency_Measurement_cn.md) 查读盘与解码耗时，再看慢节点是否有大量未关闭的视频文件。
+
+---
+
+## 6. 视频解码：从关键帧开始解码，复用缓存中的读取器
+
+**思路**
+
+上一节确定了解码起点。这里看怎么从该关键帧开始解码，以及同一个视频被反复取样时怎么复用读取器。原流程每取一个样本就重新打开文件（图中绿色），再从视频开头解码到目标片段，前面不需要的帧解码后丢弃（橙色）。改动后，读取器从目标片段前最近的关键帧开始解码，减少无用解码。同一个 worker 再从这个视频取样时，命中缓存就能复用已打开的读取器，省去重复打开文件的开销。
+
+![同一 clip 连续取三个样本。绿色是打开视频文件，橙色是解码后丢弃的前缀帧，蓝色是训练所需的帧。](assets/01_seek_to_key_frames_and_cache_open_clips_the_reader_substrate.png)
+
+图中是 `SeekVideoReader` 的按需解码。频繁从同一个 clip 取样时，也可以比较 `FullVideoReader`，整段解码一次，之后直接从内存取帧。按路径读取后释放文件句柄的做法见第 5 项。
+
+**实现**:
+
+改动前:
+```python
+# 每次取样都用这一相机的视频数据新建 reader，再按帧号取帧。
+reader = decord.VideoReader(io.BytesIO(data[f"{camera_name}.mp4"]))
+_image_frames = reader.get_batch(_frame_indices)
+```
+
+改动后:
+```python
+# 缓存未命中时，dataset 按 video_cache_type 创建 seek 或 full reader。
+# 命中时复用已有 reader，取帧接口相同。
+video_cache = clip.cached_data[camera_name]
+images, timestamps = video_cache.decode_images_from_timestamps(t0s)
+```
+
+对应配置:
+```yaml
+# 对照 1：固定采样和缓存容量，只切换 seek / full。
+# 对照 2：固定 seek、采样和 CPU 绑核，只调整两项缓存容量。
+# 下列数字是配置示例，原实验的缓存容量未在汇总中给出。
+video_cache_type: seek      # 固定帧率视频，从目标之前的关键帧向后解码
+max_url_cache_size: 4       # 最多缓存 4 个 URL
+max_clip_cache_per_url: 2   # 每个 URL 最多缓存 2 个 clip，淘汰时关闭相关 reader
+```
+
+**实验数据**（内部数据供参考）
+
+在 1080p 视频实验中，每个 clip 取少于约 10 个样本时，`seek` 更快。取样更多时，`full` 整段解码后复用更快。约 10 个样本是这组实验的交叉点。
+
+**适用场景** 每个长 clip 只抽取少量窗口，或 profile 显示重复读取和解码占用较多时间。可先用 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 单独测试 dataloader，再对比 `arrival` p95（同章第 1 项）。
+
+---
+
+## 7. 视频解码：提前分配输出张量，减少整批拷贝
+
+**思路**:
+
+从关键帧开始解码后，还要把陆续解出的目标帧整理成一个输出张量。
+
+![改动前:每帧解码结果先存进列表(4个橙色block),再用torch.stack整体拷贝成输出tensor(4个蓝色block)——峰值内存是两份全量拷贝。改动后:decode直接把每一帧.copy_()写进第一帧解码时就分配好的输出buffer对应槽位,同一时刻只有"一个输出block+一帧在途",没有第二份全量拷贝。](assets/01_preallocate_the_decode_output.png)
+
+第一帧解码出来时就直接申请好最终的`[N, H, W, 3]`连续buffer,后续每帧解码完直接`.copy_()`写进它在buffer里该在的位置,不再需要"先分散存、最后再stack"这两步。
+
+**实验数据**（内部数据供参考）
+
+图示的是解码循环如何省掉一份整批帧的临时拷贝。同一批节点上的 4 节点 A/B（2B S1，1,000 步预算）中，严重停顿的耗时负担下降 **36%**，无停顿 step 的耗时基本持平（**+0.2 ms**）。单节点 CPU 测试中，dataloader 吞吐提高 **33.9%**，单样本加载耗时下降 **20–30%**。另一组完整训练对照见 [06 章第 2 项](06_Optimization_Validation_cn.md)。
+
+**实现**:
+
+改动前:
+```python
+collected: dict[int, torch.Tensor] = {}
+# 解码循环里,每解出一帧就存进字典
+collected[cur_frame_idx] = torch.as_tensor(frame.to_ndarray(format="rgb24"))
+...
+# 全部解码完后,按顺序取出、再 stack 成一个大tensor
+collected = [collected[i] for i in unique_frame_idxs]
+tensors = torch.stack(collected)
+```
+
+改动后:
+```python
+output_slots = {frame_idx: i for i, frame_idx in enumerate(unique_frame_idxs)}
+tensors: torch.Tensor | None = None
+
+# 解码循环里
+frame_tensor = torch.as_tensor(frame.to_ndarray(format="rgb24"))
+if tensors is None:
+    # 第一帧解码出来时,才知道frame的shape,这时候一次性申请好最终大小的buffer
+    tensors = frame_tensor.new_empty((len(unique_frame_idxs), *frame_tensor.shape))
+if tuple(frame_tensor.shape) != tuple(tensors.shape[1:]):
+    raise ValueError("解码帧尺寸与输出 buffer 不一致")
+tensors[output_slots[cur_frame_idx]].copy_(frame_tensor)  # 直接原地拷进最终位置
+```
+
+示例显式检查帧尺寸，避免 `copy_()` 的广播行为掩盖尺寸不一致；可让 `torch.stack` 在回归测试中抛错，验证正常取帧路径已省掉末尾的堆叠。调用方传入乱序或重复帧号时，仍需按请求重新索引输出。
+
+**适用场景**:不局限于视频解码——任何时候看到一个循环在**不断往列表/字典里塞tensor,最后再统一调一次`stack`/`cat`**,都可以套用这个思路:提前知道最终大小 → 一次性分配好buffer → 循环里直接写进对应位置,省掉最后那次多余的整体拷贝。
+
+---
+
+## 8. 图像预处理：删除无用原始帧，减少内存占用与传输开销
 
 **思路**:
 
@@ -347,7 +520,44 @@ eval_sample = process_sample(eval_raw_sample)
 
 ---
 
-## 6. 图像预处理：传输 uint8 patch，在 GPU 上归一化
+## 9. 图像预处理：先用 uint8 缩放，再转浮点
+
+**思路**
+
+视频解码后得到的是 uint8 图像。原来先把整张原图转成 float32 再做 resize，输入大小随之变成 4 倍。改动后，把浮点转换和归一化放到 resize 之后。这样送入 resize 的图像数据更少，之后也只需转换缩小后的像素，减少了 worker 的 CPU 预处理开销。
+
+![uint8 路径先缩放再转浮点，测试输入的结果与推理处理器一致。](assets/01_resize_as_uint8_before_converting_to_float.png)
+
+**实现**（示意）
+
+改动前:
+```python
+# 先把原分辨率帧转成 float32 并除以 255，处理器再做 resize。
+result = image_processor(images=frames.float() / 255.0, return_tensors="pt", do_rescale=False)
+```
+
+改动后:
+```python
+# 直接传 uint8 帧，处理器先 resize，再做数值缩放和归一化。
+result = image_processor(images=frames, return_tensors="pt", do_rescale=True)
+```
+
+**实验数据**（内部数据供参考）
+
+| 指标 | float resize | uint8 resize |
+|---|---:|---:|
+| 与推理端的最大像素差（图像 / 视频） | 0.202 / 0.254 | 0.000 / 0.000 |
+| 测试样例的单帧 resize 耗时 | 基线 | 约为基线的 1/4（减少约 75%） |
+| 2B trainer iteration time | 1.212 s/step | 1.108–1.151 s/step（减少 5.0–8.6%） |
+
+- 单帧 resize 只计把一张 1080p 图缩到 320 × 576 的时间，分别测 float32 和 uint8 输入。解码、归一化和模型计算都在这个计时范围之外。
+- 数值测试把同一份 1080p 输入缩放到 320 × 576，再逐个比较训练端和推理端归一化后的像素值。表里写的是最大差值，0 表示测试样例的输出完全一致。两种训练路径的插值舍入可能不同，模型质量验证见 [06 章第 3 项](06_Optimization_Validation_cn.md)。训练对照为 2B 阶段二、16 节点。
+
+**适用场景** dataloader profile 显示 resize 或大块 float 缓冲区占比较高时，比较模型质量和整步耗时。
+
+---
+
+## 10. 图像预处理：传输 uint8 patch，在 GPU 上归一化
 
 **思路**:
 
@@ -386,7 +596,67 @@ pixels = (pixels - 127.5) / 127.5
 
 ---
 
-## 7. worker 资源管理：为 worker 与 trainer 划分独立物理核
+## 11. Dataloader 资源管理：减少每个样本的重复工作
+
+**思路**
+
+第 5 项已经介绍了用 MP4 索引减少读盘，第 7 项介绍了如何少拷贝一次解码输出。这里用一组 worker 优化说明怎样继续减少逐样本开销：先 profile 单个 worker，找出耗时最多的操作，再逐项修改。
+
+- **相机标定**：同一套相机的标定参数按需计算一次，后续样本复用。
+- **帧排列**：第 7 项把单路视频的解码帧直接写到输出张量；这里进一步按模型需要的顺序收集多路相机的帧，减少重排和拷贝。
+- **车辆位姿**：按 Arrow 列读取数据，减少逐行创建 Python 字典。
+- **视频读取**：用 MP4 索引查关键帧并及时关文件，见第 5 项。
+
+每改一项，都用同一批固定样本核对改动前后的所有输出字段，确认逐位一致。四项通过后，再一起跑完整训练 A/B。下表是四项合起来的收益。
+
+![四项 worker 改动减少每样本 CPU 开销，逐位一致检查通过后再测完整训练。](assets/01_trim_per_sample_worker_work_behind_a_byte_identity_gate.png)
+
+图中的 **Before** 是加入这四项优化前的基线。单样本耗时来自单进程测试，step 耗时来自 4 节点完整训练，两者是分开测的。
+
+**实现**（四处源码片段，各自独立）
+
+```python
+# 1. 相机标定：用相机内参查缓存，未命中才计算并保存拟合结果。
+if self._max_ray_distortion is None and not self._load_derived():
+    self._update_calibrated_camera()
+    self._fw_poly, self._bw_poly
+    _DERIVED_CACHE[self._derived_key] = {n: getattr(self, n) for n in _DERIVED_FIELDS}
+    while len(_DERIVED_CACHE) > _DERIVED_CACHE_MAX_ENTRIES:
+        _DERIVED_CACHE.popitem(last=False)
+
+# 2. 帧排列：先排索引，再按最终顺序一次收集帧。
+if frame_order == "camera_major":
+    image_orders = image_orders[torch.argsort(camera_indices[image_orders], stable=True)]
+images = _gather_frames(images, image_orders)
+
+# 3. 车辆位姿：从 Parquet 读取需要的列，再按列提取 NumPy 数组。
+ego_data = pq.read_table(
+    io.BytesIO(sample["egomotion_estimate.parquet"]), columns=["key", "egomotion_estimate"]
+)
+parsed = {"coordinate_frame": "rig"}
+parsed["timestamp"] = _field(ego_data, "key.timestamp_micros", np.int64)
+for axis in "xyz":
+    parsed[axis] = _field(ego_data, f"egomotion_estimate.location.{axis}", np.float64)
+
+# 4. 视频读取：按第 5 项用索引查关键帧，索引失效时回退到扫包。
+prev_key_pts = [
+    self._key_pts_before(int(pts), restart_on_rebuild=True)
+    for pts in target_pts_after_first_key_frame
+]
+# 解码结束时，在 finally 中关闭按路径打开的文件。
+if self._path is not None:
+    self._release_container()
+```
+
+**实验数据**（内部数据供参考）
+
+四项改动合起来，单进程测试的每样本耗时从 **1.13–1.46 s 降到 0.73–0.82 s**（24 个样本）。2B 阶段二、4 节点的完整训练中，平均 `wall clock` 从 **1.083 降到 0.820 s/step**。另用 6 个固定样本验证，每个样本的 26 个输出字段均逐位一致。
+
+**适用场景** 按 [05 章第 1 项](05_Efficiency_Measurement_cn.md) 观察到 `arrival` p95 偏高或频繁出现数据等待，再用 [05 章第 8 项的 dataloader harness](05_Efficiency_Measurement_cn.md) 单独测数据加载。若 worker profile 显示标定、帧重排或元数据解析反复占用 CPU，再逐项优化，并按 [05 章第 2 项](05_Efficiency_Measurement_cn.md) 比较完整训练的平均 `wall clock`，确认收益。
+
+---
+
+## 12. Dataloader 资源管理：为 worker 与 trainer 划分独立物理核
 
 **思路**:
 
@@ -451,3 +721,210 @@ bind_trainer_and_workers(rank_core_groups, trainer_phys_cores=3)
 - **调整 worker 数量时也看 forward。** 另一组 S2 实验把每 rank 的 worker 从 4 加到 10，严重停顿比例从 35.0% 降到 0.1%，forward 中位数却从 0.42 s 增到 0.76 s。选配置时用整步 `wall clock` 判断收益，再用 `arrival` 和 forward 耗时解释收益来自哪里。
 
 **适用场景**:增加 worker 后 forward/backward 变长，但 GPU 工作量没变；profile 显示 host launch 间隙，并且节点拓扑允许划分独立 CPU 资源。
+
+---
+
+## 13. Dataloader 资源管理：实测 worker 数和预取深度
+
+**思路**
+
+训练经常等 batch 时，可以调两个参数。增加 `num_workers`，让更多进程同时准备数据，适合整体供给跟不上训练的情况。增大 `prefetch_factor`，让每个 worker 多提前准备几个 batch，适合平时供给够用、偶尔有慢样本的情况。worker 过多会加剧 CPU 和内存带宽争用，预取过深会增加主机内存占用。每次只调一个参数，看整步耗时有没有下降。
+
+![这组配置中 10 worker 的均值最低，16 worker 加 prefetch 4 的严重停顿更少，但均值更高。](assets/01_pick_worker_and_prefetch_counts_from_a_measured_frontier.png)
+
+蓝点是 `clean-step median`：只保留所有 rank 等待 batch 都不超过 100 ms 的 step，再取耗时中位数。橙点是全步均值。两点的差距较小，提示长尾对均值的影响较小。是否少等数据、训练是否更快，还要结合 `arrival` p95 和全步均值判断。
+
+**实现**（示意）
+
+```yaml
+# 训练配置示例，实际生效值看启动日志。
+train_policy:
+  dataloader_num_workers: 10
+  dataloader_prefetch_factor: 8
+```
+
+**实验数据**（内部数据供参考）
+
+| 每 rank worker 数 | 平均 s/step | 严重停顿比例 |
+|---|---:|---:|
+| 4 | 2.449 | 34.9% |
+| 10 | 1.416 | 0.10% |
+| 16，prefetch 4 | 2.090 | 0.00% |
+
+2B 阶段二、16 节点、1,000 步的对照中，10 worker 的整步均值最低。4 worker 前向虽快，但等数据更多；16 worker 那组还用了 prefetch 4。
+
+**适用场景** 数据等待出现长尾时，用 [05 章第 1 项](05_Efficiency_Measurement_cn.md) 看 `arrival` p95 和严重停顿，再用 [第 2 项](05_Efficiency_Measurement_cn.md) 的平均 `wall clock` 判断整步有没有提速。调整预取时同时记录主机 pinned 内存。
+
+---
+
+## 14. Dataloader 内存管理：筛选辅助表并保留列式格式
+
+**思路**
+
+dataloader worker 组装训练样本时，除了读取视频，还会按文件名从辅助表查动作标签和起止时间。准备数据时先按当前数据划分筛行。初始化时只读取所需的列，并保留 Arrow 格式。取样时，worker 再按文件名查已加载的表，把标签补到样本里。这样可以减少辅助表占用的主机内存。
+
+![一张完整 pandas 表为 12.714 GiB，三张过滤后的 Arrow 辅助表合计为 0.852 GiB。](assets/01_keep_worker_metadata_columnar_and_read_only_the_columns_you_.png)
+
+改动前，worker 启动时继承整张表。改动后，行在准备数据时就筛好，初始化时只读需要的列。取样时，worker 按文件名查已加载的小表。
+
+**实现**（示意）
+
+改动前:
+```python
+# 初始化时读取完整标签表，用文件名建索引。
+self.meta_action_db = pd.read_parquet(self.config.meta_action_cfg.path)
+self.meta_action_db.set_index("filename", inplace=True)
+```
+
+改动后:
+```python
+# 准备数据时，按当前数据划分的元数据 filtered 筛选标签行。
+filtered_keys = set(filtered["key"].unique())
+filtered_meta_action = enriched[enriched["filename"].isin(filtered_keys)].reset_index(drop=True)
+filtered_meta_action = filtered_meta_action[META_ACTION_COLUMNS]
+filtered_meta_action.to_parquet(filtered_meta_action_path, engine="pyarrow", index=False)
+
+# 初始化时加载筛好的表，只读需要的列，保留 Arrow 存储。
+columns = ["filename", "meta_action_text", "clip_start_micros", "clip_end_micros"]
+meta_action_db = pd.read_parquet(config.path, columns=columns, dtype_backend="pyarrow")
+meta_action_db.set_index("filename", inplace=True)
+
+# 组装样本时，按当前 clip 的文件名查已加载的表。
+meta_action_row = meta_action_db.loc[data["clip_key"]]
+```
+
+**实验数据**（内部数据供参考）
+
+| 指标 | 改前 | 改后 |
+|---|---:|---:|
+| 作业常驻内存峰值，4 worker | 881.1 GiB | 413.9 GiB |
+
+图里比较表本身的大小，表格记录的是单节点训练作业的内存峰值。
+
+**适用场景** worker 启动后主机内存明显上涨，增加 worker 时涨得更多，且内存分析指向 pandas 标签表或 Python 元数据对象。可用 [05 章第 8 项的 dataloader harness](05_Efficiency_Measurement_cn.md) 单独跑数据加载，对比加载前后的主机内存峰值。
+
+---
+
+## 15. Dataloader 内存管理：各 DP rank 只保留所需元数据，减少主机内存占用
+
+**思路**
+
+每个数据并行 rank 先读入整张元数据表，只保留自己会用到的那一段，再 fork 启动 dataloader worker。这样 worker 继承的就是缩小后的表。
+
+![各 rank 仍先读整表，再只保留可采样的行范围，最后 fork worker。](assets/01_shard_metadata_by_data_parallel_rank_before_the_workers_fork.png)
+
+图的左边是 worker 继承完整元数据表，连当前 rank 用不到的行（橙色）也一起保留。右边是先去掉这些行，再启动 worker，让它们只继承当前 rank 会用到的部分（蓝色）。各 rank 仍先读完整表，省下来的是训练期间的主机内存。
+
+**实现**（示意）
+
+```python
+# 1. 从 GPU 的全局 rank 得到 DP rank 和 DP 总数，写入训练 dataset 的 rank_shard 配置。
+parallel_dims = ParallelDims.from_config(config.policy.parallelism)
+dp_rank = int(parallel_dims.full_rank_info[global_rank]["dp"])
+dp_size = int(parallel_dims.full_world_size_info["dp"])
+
+# 2. 按 sampler 的分片规则（含 drop_last）确定样本编号范围，
+#    再用 clip_start_index_map 找到覆盖这些样本的最小连续 clip 行范围。
+(
+    row_start, row_end,
+    physical_sample_start, physical_sample_end,
+    logical_sample_start, logical_sample_end,
+) = _rank_shard_sample_window(self.clip_start_index_map, self.config.rank_shard)
+
+# 3. fork 前用 take 实际收紧表，并把保留行的样本偏移从零开始编号。
+if self.config.rank_shard.world_size > 1:
+    local_rows = np.arange(row_start, row_end, dtype=np.intp)
+    self.metadb = _promote_arrow_string_columns_to_large_string(self.metadb)
+    self.metadb = self.metadb.take(local_rows).reset_index(drop=True)
+    self.clip_start_index_map = (
+        self.clip_start_index_map[row_start : row_end + 1] - physical_sample_start
+    )
+```
+
+**实验数据**（内部数据供参考）
+
+基线组保留整张元数据表后再启动 worker，优化组先按 DP rank 缩小元数据再启动 worker。两组均在第 9,500 步读取内存。优化后，每个节点所有 dataloader worker 的 **PSS 合计减少 73.5 GiB**，作业的 **cgroup 内存减少 64.1 GiB**。PSS 把进程独占内存全算给它，共享内存按进程数分摊。
+
+**适用场景** 每个 DP rank 只会采样整张表的一部分，但 worker 启动后仍保留大量无关行，导致训练期间主机内存偏高。按 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 拆开看数据加载，再在相同的 DP 配置和 worker 数下比较稳态的 worker PSS 和每节点 cgroup 内存。
+
+---
+
+## 16. GPU 预处理：用 NVDEC 解码，帧留在 GPU
+
+**思路**
+
+原流程由 CPU worker 解码视频、缩放图像并打包 patch，再把 patch 拷到 GPU。实验方案改为传视频路径和所需帧号，由 GPU 的硬件解码器 NVDEC 解码连续帧区间，再选出所需帧。解码后的帧留在 GPU，随后在 GPU 上做颜色转换、resize 和 patchify。这样可以减轻 CPU 解码和预处理开销，也省去把已处理的图像 patch 从主机拷到 GPU。
+
+![实验中的 CPU 和 NVDEC 路径，两种方式的五帧请求分别用时 291 和 58 ms 每文件。](assets/01_hardware_video_decode_with_gpu_resident_output_draft.png)
+
+**实现**（示意）
+
+改动前:
+```python
+# CPU worker：解码、resize、打包 uint8 patch（见第 10 项）。
+frames = cpu_reader.decode_images_from_frame_indices(frame_indices)
+patches_u8 = make_uint8_patches(frames)
+
+# trainer：把图像 patch 从主机拷到 GPU。
+patches = patches_u8.to(device, non_blocking=True)
+```
+
+改动后（实验路径）:
+```python
+# 计划在 trainer 进程运行。输入是视频路径和帧号。
+reader = NvDecVideoReader(video_path, gpu_id=gpu_id)
+
+# reader 检查首关键帧布局，解码连续区间再选帧，并在 GPU 上用 limited-range BT.601 将 NV12 转为 RGB。
+frames = reader.decode_images_from_frame_indices(frame_indices)
+
+# resize 和 patchify 直接读取 GPU 上的帧，输出也留在 GPU。
+patches, grid = resize_and_patchify(frames, min_pixels=min_pixels, max_pixels=max_pixels)
+```
+
+**实验数据**（内部数据供参考）
+
+单张 H100 的微基准中，每个视频文件请求 5 帧，CPU reader 和 NVDEC 的单文件解码耗时分别为 **291 ms 和 58 ms**。解码后的 resize 和 patchify 在 GPU 上合计耗时 **0.6 ms/相机**。
+
+**适用场景** 用 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 单测数据加载。如果 CPU 视频解码拖慢供给，且 GPU 解码器和显存有余量，可以试 NVDEC。可以沿用第 2、4 项的选相机和选帧规则，以及第 10 项的 uint8 patch 格式。接入训练前，仍需核对解码结果，用完整训练 A/B 测收益，并验证不支持的视频怎么回退到 CPU。
+
+---
+
+## 17. GPU 预处理：在 GPU 上做图像校正和 resize
+
+**思路**
+
+CPU worker 解码后，把图像交给 PyTorch 的 GPU 算子：用 `torch.index_select` 按相机标定映射校正像素，再用 `torch.nn.functional.interpolate` 做 resize。这样把逐像素预处理移出 CPU worker。第 16 项的 NVDEC 则把视频解码本身交给 GPU 的硬件解码器。两项可以组合成一条 GPU 路径：**GPU 解码 → 校正 → resize → patchify**。在 NVDEC 输出原分辨率 RGB 帧后接入校正，再缩放和打包。
+
+![左侧对比校正和 resize 从 CPU worker 移到 GPU，右侧是 8 张 H100 的训练总吞吐对照。](assets/01_rectify_and_resize_on_the_gpu_cross_team_example.png)
+
+图左展示预处理的位置变化，图右比较 CPU 和 GPU 预处理的训练吞吐。图中画出的下一批图像预取是后续改动。
+
+**实现**（示意）
+
+```python
+# frames 是 GPU 上的 [N, 3, H, W] uint8 图像；pixel_map.indices 和图像在同一设备。
+target_height, target_width = pixel_map.indices.shape
+indices = rearrange(pixel_map.indices, "h w -> (h w)")
+packed = rearrange(frames, "n ch h w -> n (h w) ch")
+# 根据相机标定预先算出的像素映射，从原图取出对应像素。
+rectified = torch.index_select(packed, 1, indices.clamp_min(0))
+# 将无效位置填黑，再按 CPU 路径的设置做 resize。
+rectified.masked_fill_(rearrange(indices < 0, "p -> 1 p 1"), 0)
+rectified = rearrange(rectified, "n (h w) ch -> n ch h w", h=target_height, w=target_width)
+resized = F.interpolate(
+    rectified.to(torch.float32), size=output_size, mode="bilinear",
+    align_corners=False, antialias=True,
+)
+return resized.round().to(torch.uint8).to(torch.float32).div_(BYTE_VALUE_MAX)
+```
+
+**实验数据**（内部数据供参考）
+
+| 指标 | CPU 预处理 | GPU 预处理 |
+|---|---:|---:|
+| 8 张 H100 的训练总吞吐 | 5.45 examples/s | 19.71 examples/s |
+| 每 GPU 峰值显存 | 40.26 GB | 43.34 GB |
+
+两组都由 CPU 解码。30 步 warmup 后统计 300 步，耗时含暂停与最终 checkpoint 保存。270 张图像中，少于 0.003% 的像素与 CPU 路径不同，差异最多 1 个等级。这组数据比较的是 CPU 和 GPU 预处理的差异。
+
+**适用场景** 用 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 单独测数据加载。如果 worker 的 CPU profile 显示镜头校正和 resize 占主要耗时，且 GPU 有计算和显存余量，可以试把这两步移到 GPU。保持模型和负载一致，核对预处理输出，再比较完整训练吞吐和每卡峰值显存。
