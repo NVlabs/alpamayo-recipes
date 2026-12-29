@@ -11,8 +11,8 @@ Techniques added continuously:
 5. Diagnose `torch.compile` recompiles to reduce startup and restart time
 6. Use variable-length attention to skip padding
 7. Backward recomputation and memory allocation: fix gradient NaNs and GPU OOMs
-8. Vision forward: cache position tables by patch grid to reduce recomputation and synchronization
-9. Skip the vocabulary projection when training only the trajectory expert
+8. Image encoder: reuse interpolation and RoPE data for matching patch grids to avoid recomputation
+9. Skip the VLM’s `lm_head` to reduce peak memory when training only the action expert
 
 ---
 
@@ -362,11 +362,11 @@ With both changes enabled, training passed the previously failing window. Gradie
 
 ---
 
-## 8. Vision forward: cache position tables by patch grid to reduce recomputation and synchronization
+## 8. Image encoder: reuse interpolation and RoPE data for matching patch grids to avoid recomputation
 
 **Idea**
 
-Images from fixed camera setups often share the same patch grid. The old vision forward rebuilt interpolation indices, weights, and RoPE tables for every image. The cached path copies grid metadata to the CPU once per vision forward and reuses the tables by grid. The cache keys are `(h, w)` for interpolation indices and weights and `(t, h, w)` for RoPE cosine and sine tables. It still reads the current trainable position embeddings on each forward. The check compares each image’s patch grid `(t, h, w)`. When all grids match, assemble the learned position embeddings once and broadcast them across the batch. With mixed grids, look up the cached data for each grid.
+Images from fixed camera setups often share the same patch grid. The image encoder used to rebuild interpolation indices, weights, and RoPE tables for every image. The cached path copies grid metadata to the CPU once per image encoder forward pass and reuses the tables by grid. The cache keys are `(h, w)` for interpolation indices and weights and `(t, h, w)` for RoPE cosine and sine tables. It still reads the current trainable position embeddings on each forward. The check compares each image’s patch grid `(t, h, w)`. When all grids match, assemble the learned position embeddings once and broadcast them across the batch. With mixed grids, look up the cached data for each grid.
 
 ![The old path rebuilds the tables per image. The cached path copies grid metadata once and reuses interpolation geometry and RoPE tables.](assets/03_grid_keyed_caches_for_vision_position_embeddings_and_rotary_.png)
 
@@ -396,11 +396,11 @@ Forward outputs matched the reference in the tests. Broadcasting on a uniform gr
 
 In a four-node 2B stage-1 comparison with batch size 4, mean step time measured by per-rank telemetry fell from **1.409 to 1.311 s (−7.0%)**.
 
-**When to use** The vision forward sees repeated patch grids, and the [Chapter 05 profiler](05_Efficiency_Measurement.md) shows a cost from per-image position setup or GPU-to-CPU synchronization.
+**When to use** The image encoder sees repeated patch grids, and the [Chapter 05 profiler](05_Efficiency_Measurement.md) shows a cost from per-image position setup or GPU-to-CPU synchronization.
 
 ---
 
-## 9. Skip the vocabulary projection when training only the trajectory expert
+## 9. Skip the VLM’s `lm_head` to reduce peak memory when training only the action expert
 
 **Idea**
 

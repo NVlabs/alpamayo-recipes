@@ -11,8 +11,8 @@
 5. 排查 `torch.compile` 重编译，缩短启动和重启时间
 6. 变长 attention：跳过 padding 计算
 7. 反向重算与显存分配：修复梯度 NaN 和 GPU OOM
-8. 视觉前向：按 patch 网格缓存位置表，减少重复计算和同步
-9. 冻结 VLM、只训练轨迹 expert 时跳过词表投影
+8. Image encoder：复用相同 patch 网格的插值和 RoPE 数据，减少重复计算
+9. 只训练 action expert 时跳过 VLM 的 `lm_head`，降低显存峰值
 
 ---
 
@@ -361,11 +361,11 @@ model.gradient_checkpointing_enable(
 
 ---
 
-## 8. 视觉前向：按 patch 网格缓存位置表，减少重复计算和同步
+## 8. Image encoder：复用相同 patch 网格的插值和 RoPE 数据，减少重复计算
 
 **思路**
 
-固定相机配置下，多张图像往往有相同的 patch 网格。旧流程每次前向逐图重建位置嵌入的插值索引、权重和 RoPE 表。改后，每次视觉前向只把网格信息拷到 CPU 一次，再按网格查缓存。插值索引和权重按网格的高和宽 `(h, w)` 缓存，RoPE 的 cos/sin 表按 `(t, h, w)` 缓存。可训练的位置嵌入权重仍在每次前向读取。判断依据是每张图的 patch 网格 `(t, h, w)`。整批网格都相同时，只组装一次可学习的位置嵌入，再广播到整批；网格不同时，按各自的网格查缓存。
+固定相机配置下，多张图像往往有相同的 patch 网格。旧流程中，image encoder 每次前向都逐图重建位置嵌入的插值索引、权重和 RoPE 表。改后，image encoder 每次前向只把网格信息拷到 CPU 一次，再按网格查缓存。插值索引和权重按网格的高和宽 `(h, w)` 缓存，RoPE 的 cos/sin 表按 `(t, h, w)` 缓存。可训练的位置嵌入权重仍在每次前向读取。判断依据是每张图的 patch 网格 `(t, h, w)`。整批网格都相同时，只组装一次可学习的位置嵌入，再广播到整批；网格不同时，按各自的网格查缓存。
 
 ![上方逐图读取网格并重建位置表，下方一次拷贝网格后复用插值索引、权重和 RoPE 表。](assets/03_grid_keyed_caches_for_vision_position_embeddings_and_rotary_.png)
 
@@ -395,11 +395,11 @@ hidden_states = _add_learned_pos_embed(self, hidden_states, image_shapes, unifor
 
 2B 阶段一、batch 4、4 节点对照中，按逐 rank 指标统计，平均每步耗时从 **1.409 降到 1.311 s（−7.0%）**。
 
-**适用场景** 视觉前向反复遇到相同的 patch 网格，且 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 的 profiler 显示逐图位置计算或 GPU→CPU 同步占时。
+**适用场景** image encoder 反复处理相同的 patch 网格，且 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 的 profiler 显示逐图位置计算或 GPU→CPU 同步占时。
 
 ---
 
-## 9. 冻结 VLM、只训练轨迹 expert 时跳过词表投影
+## 9. 只训练 action expert 时跳过 VLM 的 `lm_head`，降低显存峰值
 
 **思路**
 
