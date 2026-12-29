@@ -11,6 +11,8 @@
 5. 排查 `torch.compile` 重编译，缩短启动和重启时间
 6. 变长 attention：跳过 padding 计算
 7. 反向重算与显存分配：修复梯度 NaN 和 GPU OOM
+8. 视觉前向：按 patch 网格缓存位置表，减少重复计算和同步
+9. 冻结 VLM、只训练轨迹 expert 时跳过词表投影
 
 ---
 
@@ -318,6 +320,8 @@ PyTorch 2.8，两组均开启编译，使用 4 个八卡节点跑 1,000 步。�
 
 ---
 
+<a id="backward-nan-oom"></a>
+
 ## 7. 反向重算与显存分配：修复梯度 NaN 和 GPU OOM
 
 **思路**：
@@ -354,3 +358,84 @@ model.gradient_checkpointing_enable(
 两项改动一起启用后，训练通过了原先失败的窗口，梯度未再出现 NaN，loss 回到预期范围，attention kernel 也未再报 OOM。离线单测确认两种模型都启用了非重入 checkpointing。
 
 **适用场景**：固定步重复出现非有限梯度时，按 [05 章第 7 项](05_Efficiency_Measurement_cn.md) 保留现场，检查 checkpointing 模式和共享权重。遇到 OOM 时，先按 [04 章第 2 项](04_Distributed_Training_Parallelism_and_Optimization_cn.md) 判断状态显存是否足够，再用 [05 章的显存排查步骤](05_Efficiency_Measurement_cn.md#11-gpu-%E6%98%BE%E5%AD%98%E6%8E%92%E6%9F%A5%E5%8C%BA%E5%88%86-allocatedreserved-%E5%92%8C%E8%AE%BE%E5%A4%87%E6%80%BB%E7%94%A8%E9%87%8F) 定位失败的申请。
+
+---
+
+## 8. 视觉前向：按 patch 网格缓存位置表，减少重复计算和同步
+
+**思路**
+
+固定相机配置下，多张图像往往有相同的 patch 网格。旧流程每次前向逐图重建位置嵌入的插值索引、权重和 RoPE 表。改后，每次视觉前向只把网格信息拷到 CPU 一次，再按网格查缓存。插值索引和权重按网格的高和宽 `(h, w)` 缓存，RoPE 的 cos/sin 表按 `(t, h, w)` 缓存。可训练的位置嵌入权重仍在每次前向读取。判断依据是每张图的 patch 网格 `(t, h, w)`。整批网格都相同时，只组装一次可学习的位置嵌入，再广播到整批；网格不同时，按各自的网格查缓存。
+
+![上方逐图读取网格并重建位置表，下方一次拷贝网格后复用插值索引、权重和 RoPE 表。](assets/03_grid_keyed_caches_for_vision_position_embeddings_and_rotary_.png)
+
+**实现**
+
+改动前:
+```python
+pos_embeds = self.fast_pos_embed_interpolate(grid_thw)
+hidden_states = hidden_states + pos_embeds
+rotary_pos_emb = self.rot_pos_emb(grid_thw)
+```
+
+改动后:
+```python
+# 缓存按网格、device 和 dtype 区分。位置嵌入仍从当前参数读取。
+grid_thw_cpu = grid_thw.cpu()
+# 比较每张图的 (t, h, w) 与第一张图的网格。
+image_shapes, uniform_thw = _analyze_grid_thw_cpu(grid_thw_cpu)
+position_embeddings = _rotary_pos_embed(self, image_shapes)
+# 整批同网格时组装一次并广播；混合网格时按各自网格查缓存。
+hidden_states = _add_learned_pos_embed(self, hidden_states, image_shapes, uniform_thw)
+```
+
+原测试中，前向输出与参考实现一致。同网格广播会改变位置嵌入权重的梯度累加顺序。
+
+**实验数据**（内部数据供参考）
+
+2B 阶段一、batch 4、4 节点对照中，按逐 rank 指标统计，平均每步耗时从 **1.409 降到 1.311 s（−7.0%）**。
+
+**适用场景** 视觉前向反复遇到相同的 patch 网格，且 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 的 profiler 显示逐图位置计算或 GPU→CPU 同步占时。
+
+---
+
+## 9. 冻结 VLM、只训练轨迹 expert 时跳过词表投影
+
+**思路**
+
+在 Alpamayo 阶段二，冻结 VLM、只训练轨迹 expert（AE）时，无需生成文字。AE 只用 VLM 输出的 KV cache 和 RoPE 位置数据来预测车辆轨迹。改后直接调用 VLM backbone，跳过旧流程的 `lm_head` 词表投影，拿到 AE 所需的数据后即可释放最后一层的隐藏状态。
+
+![冻结的 backbone 仍提供 KV cache 和 RoPE 数据，跳过词表投影后每 GPU 峰值显存从 40.56 降至 37.50 GiB。](assets/03_skip_the_frozen_language_model_head_in_stage_2.png)
+
+图里橙色是省掉的词表投影和 logits。第 1 项是只在有监督的位置生成 logits，这里是冻结 VLM、只训练 expert 时完全跳过词表投影。
+
+**实现**（阶段二、冻结 VLM 的路径）
+
+改动前:
+```python
+# 外层 VLM 会执行 lm_head，并返回 expert 用不到的词表 logits。
+with torch.no_grad():
+    vlm_outputs = self.vlm(**tokenized_data, use_cache=True)
+```
+
+改动后:
+```python
+# 内层 backbone 保留 KV cache 和 RoPE 数据。
+with torch.no_grad():
+    vlm_outputs = self.vlm.model(**tokenized_data, use_cache=True)
+    # 用字典赋值，同时清除 ModelOutput 的字典条目和对象属性。
+    vlm_outputs["last_hidden_state"] = None
+```
+
+只训练 expert 且 VLM 冻结时自动使用这条路径。阶段一和联合训练继续调用外层 VLM。该路径要求 PP 和 CP 的并行度均为 1。
+
+**实验数据**（内部数据供参考）
+
+| 指标 | 改动前：运行 `lm_head`，计算词表分数 | 改动后：直接使用 VLM backbone，跳过 `lm_head` |
+|---|---:|---:|
+| 每 GPU 峰值设备显存（NVML） | 40.56 GiB | 37.50 GiB（−7.5%） |
+| 前向和反向平均耗时 | 2.482 s | 2.463 s（−0.8%） |
+
+32B 阶段二，单节点 FSDP8、batch 2，两组均用 eager，只调整是否跳过 `lm_head`。每 GPU 峰值设备显存降低 3.06 GiB。冻结的 backbone 仍要运行，前后向耗时仅小幅下降。
+
+**适用场景** 只训练 AE，且冻结的 VLM 只需提供 KV cache 和位置数据。按 [05 章第 10 项](05_Efficiency_Measurement_cn.md) 采集显存 trace，确认词表 logits 的开销。改动后对比 AE 的输出、loss 和梯度。

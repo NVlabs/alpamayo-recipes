@@ -11,6 +11,8 @@ Techniques added continuously:
 5. Diagnose `torch.compile` recompiles to reduce startup and restart time
 6. Use variable-length attention to skip padding
 7. Backward recomputation and memory allocation: fix gradient NaNs and GPU OOMs
+8. Vision forward: cache position tables by patch grid to reduce recomputation and synchronization
+9. Skip the vocabulary projection when training only the trajectory expert
 
 ---
 
@@ -357,3 +359,84 @@ model.gradient_checkpointing_enable(
 With both changes enabled, training passed the previously failing window. Gradients stayed finite, loss returned to the expected range, and the attention kernel ran without another OOM. Offline unit tests confirmed that both model types used non-reentrant checkpointing.
 
 **Use when** Non-finite gradients recur at fixed steps. Capture the failure as in [chapter 05, item 7](05_Efficiency_Measurement.md), then check checkpointing mode and shared weights. For an OOM, first check state memory as in [chapter 04, item 2](04_Distributed_Training_Parallelism_and_Optimization.md). Then follow the [GPU memory diagnosis in chapter 05](05_Efficiency_Measurement.md#gpu-oom) to locate the failed allocation.
+
+---
+
+## 8. Vision forward: cache position tables by patch grid to reduce recomputation and synchronization
+
+**Idea**
+
+Images from fixed camera setups often share the same patch grid. The old vision forward rebuilt interpolation indices, weights, and RoPE tables for every image. The cached path copies grid metadata to the CPU once per vision forward and reuses the tables by grid. The cache keys are `(h, w)` for interpolation indices and weights and `(t, h, w)` for RoPE cosine and sine tables. It still reads the current trainable position embeddings on each forward. The check compares each image’s patch grid `(t, h, w)`. When all grids match, assemble the learned position embeddings once and broadcast them across the batch. With mixed grids, look up the cached data for each grid.
+
+![The old path rebuilds the tables per image. The cached path copies grid metadata once and reuses interpolation geometry and RoPE tables.](assets/03_grid_keyed_caches_for_vision_position_embeddings_and_rotary_.png)
+
+**Implementation**
+
+Before:
+```python
+pos_embeds = self.fast_pos_embed_interpolate(grid_thw)
+hidden_states = hidden_states + pos_embeds
+rotary_pos_emb = self.rot_pos_emb(grid_thw)
+```
+
+After:
+```python
+# Cache keys include grid, device, and dtype. Trainable positions are still read from the current weights.
+grid_thw_cpu = grid_thw.cpu()
+# Compare each image’s (t, h, w) grid with the first image’s grid.
+image_shapes, uniform_thw = _analyze_grid_thw_cpu(grid_thw_cpu)
+position_embeddings = _rotary_pos_embed(self, image_shapes)
+# Assemble and broadcast once for a uniform batch. Look up each grid separately in a mixed batch.
+hidden_states = _add_learned_pos_embed(self, hidden_states, image_shapes, uniform_thw)
+```
+
+Forward outputs matched the reference in the tests. Broadcasting on a uniform grid changes the accumulation order of learned position embedding gradients.
+
+**Experiment data** (internal data, for reference)
+
+In a four-node 2B stage-1 comparison with batch size 4, mean step time measured by per-rank telemetry fell from **1.409 to 1.311 s (−7.0%)**.
+
+**When to use** The vision forward sees repeated patch grids, and the [Chapter 05 profiler](05_Efficiency_Measurement.md) shows a cost from per-image position setup or GPU-to-CPU synchronization.
+
+---
+
+## 9. Skip the vocabulary projection when training only the trajectory expert
+
+**Idea**
+
+In Alpamayo stage 2, training only the trajectory expert (AE) with a frozen VLM does not require text generation. The AE uses only the VLM’s KV cache and RoPE position metadata to predict the vehicle trajectory. Calling the VLM backbone directly skips the old `lm_head` vocabulary projection and lets the final-layer hidden states be released once the AE has the data it needs.
+
+![The frozen backbone still supplies KV cache and rotary position metadata. Skipping vocabulary projection reduces peak device memory per GPU from 40.56 to 37.50 GiB.](assets/03_skip_the_frozen_language_model_head_in_stage_2.png)
+
+The orange blocks show the vocabulary projection and logits that are removed. Section 1 projects only positions with supervision. In this frozen expert-only path, the entire vocabulary projection can be skipped.
+
+**Implementation** (stage 2 with a frozen VLM)
+
+Before:
+```python
+# The outer VLM calls lm_head and returns vocabulary logits the expert does not use.
+with torch.no_grad():
+    vlm_outputs = self.vlm(**tokenized_data, use_cache=True)
+```
+
+After:
+```python
+# The inner backbone keeps the KV cache and rotary metadata.
+with torch.no_grad():
+    vlm_outputs = self.vlm.model(**tokenized_data, use_cache=True)
+    # Assign through the mapping to clear both the ModelOutput entry and attribute.
+    vlm_outputs["last_hidden_state"] = None
+```
+
+This path is selected automatically when only the expert trains and the VLM is frozen. Stage 1 and joint training still call the outer VLM. The backbone-only path requires PP and CP degrees of 1.
+
+**Experiment data** (internal data, for reference)
+
+| Metric | Before: Run `lm_head` to compute vocabulary scores | After: Call the VLM backbone directly, skipping `lm_head` |
+|---|---:|---:|
+| Peak device memory per GPU (NVML) | 40.56 GiB | 37.50 GiB (−7.5%) |
+| Mean forward and backward time | 2.482 s | 2.463 s (−0.8%) |
+
+32B stage 2, single-node FSDP8, batch 2. Both runs used eager mode and differed only in whether they skipped `lm_head`. Peak device memory per GPU fell by 3.06 GiB. The frozen backbone still runs, so forward and backward time fell only slightly.
+
+**When to use** Only the AE trains, and the frozen VLM only needs to supply KV cache and position metadata. Capture a memory trace as described in [Chapter 05, item 10](05_Efficiency_Measurement.md) to measure the cost of the vocabulary logits. After the change, compare the AE’s outputs, loss, and gradients.
