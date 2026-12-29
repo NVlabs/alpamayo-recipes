@@ -4,7 +4,7 @@
 
 优化项持续更新，按以下数据处理链路整理：
 
-**数据初始化 → 视频解码 → 图像预处理 → Dataloader 资源与内存管理**
+**数据初始化 → 视频解码 → 图像预处理 → Dataloader 资源管理与内存优化**
 
 1. 数据初始化：减少元数据加载与处理开销
 2. 视频解码：先选相机，按需打开视频
@@ -21,8 +21,8 @@
 13. Dataloader 资源管理：减少每个样本的重复工作
 14. Dataloader 资源管理：为 worker 与 trainer 划分独立物理核
 15. Dataloader 资源管理：实测 worker 数和预取深度
-16. Dataloader 内存管理：筛选辅助表并保留列式格式
-17. Dataloader 内存管理：各 DP rank 只保留所需元数据，减少主机内存占用
+16. Dataloader 内存优化：筛选辅助表并保留列式格式
+17. Dataloader 内存优化：各 DP rank 只保留所需元数据，减少主机内存占用
 
 ---
 
@@ -841,7 +841,7 @@ train_policy:
 
 ---
 
-## 16. Dataloader 内存管理：筛选辅助表并保留列式格式
+## 16. Dataloader 内存优化：筛选辅助表并保留列式格式
 
 **思路**
 
@@ -889,7 +889,7 @@ meta_action_row = meta_action_db.loc[data["clip_key"]]
 
 ---
 
-## 17. Dataloader 内存管理：各 DP rank 只保留所需元数据，减少主机内存占用
+## 17. Dataloader 内存优化：各 DP rank 只保留所需元数据，减少主机内存占用
 
 **思路**
 

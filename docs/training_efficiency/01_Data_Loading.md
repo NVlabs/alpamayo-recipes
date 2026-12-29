@@ -4,7 +4,7 @@
 
 Techniques are added continuously along the following data-processing pipeline:
 
-**Data initialization → Video decode → Image preprocessing → Dataloader resource and memory management**
+**Data initialization → Video decode → Image preprocessing → Dataloader resource management and memory optimization**
 
 1. Data initialization: reduce metadata loading and processing overhead
 2. Video decode: select cameras first and open their videos on demand
@@ -21,8 +21,8 @@ Techniques are added continuously along the following data-processing pipeline:
 13. Dataloader resource management: remove repeated work per sample
 14. Dataloader resource management: assign separate physical cores to workers and the trainer
 15. Dataloader resource management: tune worker count and prefetch depth
-16. Dataloader memory management: filter side tables and keep them columnar
-17. Dataloader memory management: keep only the metadata each DP rank needs to reduce host memory use
+16. Dataloader memory optimization: filter side tables and keep them columnar
+17. Dataloader memory optimization: keep only the metadata each DP rank needs to reduce host memory use
 
 ---
 
@@ -846,7 +846,7 @@ In the 16-node, 1,000-step 2B stage-2 comparison, 10 workers gave the lowest mea
 
 ---
 
-## 16. Dataloader memory management: filter side tables and keep them columnar
+## 16. Dataloader memory optimization: filter side tables and keep them columnar
 
 **Idea**
 
@@ -894,7 +894,7 @@ The figure compares table sizes. The table shows the separate one-node job memor
 
 ---
 
-## 17. Dataloader memory management: keep only the metadata each DP rank needs to reduce host memory use
+## 17. Dataloader memory optimization: keep only the metadata each DP rank needs to reduce host memory use
 
 **Idea**
 
