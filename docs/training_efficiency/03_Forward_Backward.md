@@ -450,7 +450,7 @@ This path is selected automatically when only the expert trains and the VLM is f
 
 **Idea**
 
-The original path ran the backbone through all its layers and saved each layer’s KV cache. It cropped the cache to the context the action expert could see, then ran the expert in a second pass. The Alpamayo3 fused path keeps each stream’s own layers and weights and runs them together in one loop, layer by layer. The expert can read the backbone’s context keys and values at the same layer. This lets the two streams share an activation checkpointing unit at each depth and supports variable-length sequence packing and expert tensor parallelism.
+The original path ran the backbone through all its layers and saved each layer’s KV cache. It cropped the cache to the context the action expert could see, then ran the expert in a second pass. The fused path keeps each stream’s own layers and weights and runs them together in one loop, layer by layer. The expert can read the backbone’s context keys and values at the same layer. This lets the two streams share an activation checkpointing unit at each depth and supports variable-length sequence packing and expert tensor parallelism.
 
 Section 9 skips the `lm_head` vocabulary projection while keeping the KV-cache handoff. This optimization changes the execution order of the two streams.
 
