@@ -4,7 +4,7 @@
 
 Techniques are added continuously along the following data-processing pipeline:
 
-**Data initialization → Video decode → Image preprocessing → Dataloader resource and memory management → GPU preprocessing**
+**Data initialization → Video decode → Image preprocessing → Dataloader resource and memory management**
 
 1. Data initialization: reduce metadata loading and processing overhead
 2. Video decode: select cameras first and open their videos on demand
@@ -13,16 +13,16 @@ Techniques are added continuously along the following data-processing pipeline:
 5. Video decode: use the MP4 index to find keyframes and reduce disk reads
 6. Video decode: decode from keyframes and reuse cached readers
 7. Video decode: preallocate the output tensor to avoid a full-batch copy
-8. Image preprocessing: remove unused raw frames to reduce memory usage and transfers
-9. Image preprocessing: resize uint8 frames before converting to float
-10. Image preprocessing: Transfer uint8 patches and normalize on the GPU
-11. Dataloader resource management: remove repeated work per sample
-12. Dataloader resource management: assign separate physical cores to workers and the trainer
-13. Dataloader resource management: tune worker count and prefetch depth
-14. Dataloader memory management: filter side tables and keep them columnar
-15. Dataloader memory management: keep only the metadata each DP rank needs to reduce host memory use
-16. GPU preprocessing: decode video with NVDEC and keep frames on the GPU
-17. GPU preprocessing: move rectification and resize to the GPU
+8. Video decode: decode video with NVDEC and keep frames on the GPU
+9. Image preprocessing: remove unused raw frames to reduce memory usage and transfers
+10. Image preprocessing: resize uint8 frames before converting to float
+11. Image preprocessing: Transfer uint8 patches and normalize on the GPU
+12. Image preprocessing: move rectification and resize to the GPU
+13. Dataloader resource management: remove repeated work per sample
+14. Dataloader resource management: assign separate physical cores to workers and the trainer
+15. Dataloader resource management: tune worker count and prefetch depth
+16. Dataloader memory management: filter side tables and keep them columnar
+17. Dataloader memory management: keep only the metadata each DP rank needs to reduce host memory use
 
 ---
 
@@ -95,6 +95,8 @@ Notes:
 ---
 
 **Video decoding flow**  Select the cameras and how to decode them in parallel, then select each camera’s frames, locate the preceding keyframe, decode forward, and write the requested frames directly into the output tensor.
+
+---
 
 ## 2. Video decode: select cameras first and open their videos on demand
 
@@ -368,7 +370,7 @@ if self._path is not None:
 
 - For a four-frame request, the old reader scanned the whole 20–40 MB MP4 file. With the index, the read volume was estimated at 1–2 MB.
 - Across four test videos, decoding from the file and decoding from MP4 bytes loaded into memory produced identical pixels for the same frame indices.
-- End-to-end step time in a four-node 2B stage-2 run fell from 1.083 to 0.820 s/step with the four worker changes described in Section 11.
+- End-to-end step time in a four-node 2B stage-2 run fell from 1.083 to 0.820 s/step with the four worker changes described in Section 13.
 
 **When to use** A reader scans the full file to fetch a few frames, or forward time grows on one node while other ranks wait. Use the [Chapter 05 dataloader harness](05_Efficiency_Measurement.md) to check read and decode time, then check the slow node for open video files.
 
@@ -468,7 +470,47 @@ The example checks frame shape explicitly so that `copy_()` broadcasting cannot 
 
 ---
 
-## 8. Image preprocessing: remove unused raw frames to reduce memory usage and transfers
+## 8. Video decode: decode video with NVDEC and keep frames on the GPU
+
+**Idea**
+
+In the original pipeline, CPU workers decode, resize, and patchify the video frames, then copy the patches to the GPU. The experimental path passes the video path and requested frame indices instead. NVDEC decodes a contiguous range in GPU memory and selects the requested frames. Color conversion, resize, and patchify then run on the GPU. This reduces CPU preprocessing work and avoids a host-to-GPU copy of the prepared image patches.
+
+![Experimental CPU and NVDEC paths, with 291 ms versus 58 ms per file for the five-frame request.](assets/01_hardware_video_decode_with_gpu_resident_output_draft.png)
+
+**Implementation** (sketch)
+
+Before:
+```python
+# CPU worker: decode, resize, and pack uint8 patches (see Section 11).
+frames = cpu_reader.decode_images_from_frame_indices(frame_indices)
+patches_u8 = make_uint8_patches(frames)
+
+# Trainer: copy the image patches from host memory to the GPU.
+patches = patches_u8.to(device, non_blocking=True)
+```
+
+After (experimental path):
+```python
+# Intended to run in the trainer process, using a video path and frame indices.
+reader = NvDecVideoReader(video_path, gpu_id=gpu_id)
+
+# The reader checks the keyframe layout, decodes a contiguous range, and converts NV12 to RGB on the GPU using limited-range BT.601.
+frames = reader.decode_images_from_frame_indices(frame_indices)
+
+# Resize and patchify use GPU-resident frames and leave the resulting patches on the GPU.
+patches, grid = resize_and_patchify(frames, min_pixels=min_pixels, max_pixels=max_pixels)
+```
+
+**Experiment data** (internal data, for reference)
+
+In a single-H100 microbenchmark requesting five frames per video file, decode time per file was **291 ms** with the CPU reader and **58 ms** with NVDEC. GPU resize and patchify together took **0.6 ms per camera**.
+
+**When to use** Use the [dataloader harness in Chapter 05, Section 8](05_Efficiency_Measurement.md) to measure data loading on its own. Try NVDEC if CPU video decode limits throughput and GPU decoder capacity and memory are available. Reuse the camera and frame selection rules in Sections 2 and 4 and the uint8 patch format in Section 11. Before adopting it, compare decoded frames, measure gains in a full-training A/B, and verify CPU fallback for unsupported videos.
+
+---
+
+## 9. Image preprocessing: remove unused raw frames to reduce memory usage and transfers
 
 **Idea**:
 
@@ -522,7 +564,7 @@ Notes:
 
 ---
 
-## 9. Image preprocessing: resize uint8 frames before converting to float
+## 10. Image preprocessing: resize uint8 frames before converting to float
 
 **Idea**
 
@@ -560,7 +602,7 @@ The numerical check resized the same 1080p inputs to 320 × 576 and compared nor
 
 ---
 
-## 10. Image preprocessing: Transfer uint8 patches and normalize on the GPU
+## 11. Image preprocessing: Transfer uint8 patches and normalize on the GPU
 
 **Idea**:
 
@@ -599,7 +641,51 @@ Notes:
 
 ---
 
-## 11. Dataloader resource management: remove repeated work per sample
+## 12. Image preprocessing: move rectification and resize to the GPU
+
+**Idea**
+
+In this cross-project example, CPU workers still decode video. After decoding, PyTorch GPU operations handle image preparation: `torch.index_select` remaps pixels using the camera calibration, and `torch.nn.functional.interpolate` resizes the image. This moves per-pixel preprocessing off the CPU workers. Section 8 uses NVDEC to move video decoding itself to the GPU’s hardware decoder.
+
+The two techniques can run in one GPU pipeline: **GPU decode → rectification → resize → patchify**. Apply rectification to the full-resolution RGB frames from NVDEC before resizing and packing. Training gains from the combined path have not been measured.
+
+![The left shows rectification and resize moving from CPU workers to GPU. The right compares total training throughput on eight H100 GPUs.](assets/01_rectify_and_resize_on_the_gpu_cross_team_example.png)
+
+The left shows where image preparation runs. The right compares CPU and GPU image preparation. Prefetching the next batch, shown in the flow, was added later.
+
+**Implementation** (sketch)
+
+```python
+# frames are [N, 3, H, W] uint8 images on the GPU; pixel_map.indices is on the same device.
+target_height, target_width = pixel_map.indices.shape
+indices = rearrange(pixel_map.indices, "h w -> (h w)")
+packed = rearrange(frames, "n ch h w -> n (h w) ch")
+# Gather source pixels using the map computed from camera calibration.
+rectified = torch.index_select(packed, 1, indices.clamp_min(0))
+# Fill invalid positions with black, then resize with the CPU path’s settings.
+rectified.masked_fill_(rearrange(indices < 0, "p -> 1 p 1"), 0)
+rectified = rearrange(rectified, "n (h w) ch -> n ch h w", h=target_height, w=target_width)
+resized = F.interpolate(
+    rectified.to(torch.float32), size=output_size, mode="bilinear",
+    align_corners=False, antialias=True,
+)
+return resized.round().to(torch.uint8).to(torch.float32).div_(BYTE_VALUE_MAX)
+```
+
+**Experiment data** (internal data, for reference)
+
+| Metric | CPU preprocessing | GPU preprocessing |
+|---|---:|---:|
+| Training throughput, all eight H100 GPUs | 5.45 examples/s | 19.71 examples/s |
+| Peak memory per GPU | 40.26 GB | 43.34 GB |
+
+Both runs used CPU video decoding. The source timed 300 steps after 30 warmup steps, including pauses and the final checkpoint save. Across 270 images, fewer than 0.003% of pixels differed from the CPU path, each by at most one level. The benchmark compares the CPU and GPU preprocessing paths. Prefetch was a follow-up.
+
+**When to use** Isolate data loading with the [Chapter 05 dataloader harness](05_Efficiency_Measurement.md). Try moving rectification and resize to the GPU when a worker CPU profile shows they dominate preprocessing and the GPU has compute and memory headroom. Keep the model and workload fixed, check the preprocessing outputs, then compare full-training throughput and peak memory per GPU.
+
+---
+
+## 13. Dataloader resource management: remove repeated work per sample
 
 **Idea**
 
@@ -659,7 +745,7 @@ With all four changes, per-sample time fell from **1.13–1.46 s to 0.73–0.82 
 
 ---
 
-## 12. Dataloader resource management: assign separate physical cores to workers and the trainer
+## 14. Dataloader resource management: assign separate physical cores to workers and the trainer
 
 **Idea**:
 
@@ -727,7 +813,7 @@ Notes:
 
 ---
 
-## 13. Dataloader resource management: tune worker count and prefetch depth
+## 15. Dataloader resource management: tune worker count and prefetch depth
 
 **Idea**
 
@@ -760,7 +846,7 @@ In the 16-node, 1,000-step 2B stage-2 comparison, 10 workers gave the lowest mea
 
 ---
 
-## 14. Dataloader memory management: filter side tables and keep them columnar
+## 16. Dataloader memory management: filter side tables and keep them columnar
 
 **Idea**
 
@@ -808,7 +894,7 @@ The figure compares table sizes. The table shows the separate one-node job memor
 
 ---
 
-## 15. Dataloader memory management: keep only the metadata each DP rank needs to reduce host memory use
+## 17. Dataloader memory management: keep only the metadata each DP rank needs to reduce host memory use
 
 **Idea**
 
@@ -849,87 +935,3 @@ if self.config.rank_shard.world_size > 1:
 The baseline started workers with the full metadata table. The treatment compacted metadata by DP rank before starting workers. Memory was measured at step 9,500 in both runs. Per node, **total dataloader-worker PSS fell by 73.5 GiB** and **job cgroup memory fell by 64.1 GiB**. PSS (proportional set size) counts private memory in full and divides shared memory among the processes that share it.
 
 **When to use** Each DP rank samples only part of the table, but its workers still retain many unused rows and host memory stays high during training. Use [Chapter 05, Section 8](05_Efficiency_Measurement.md) to isolate data loading, then compare steady-state worker PSS and cgroup memory per node with the same DP configuration and worker count.
-
----
-
-## 16. GPU preprocessing: decode video with NVDEC and keep frames on the GPU
-
-**Idea**
-
-In the original pipeline, CPU workers decode, resize, and patchify the video frames, then copy the patches to the GPU. The experimental path passes the video path and requested frame indices instead. NVDEC decodes a contiguous range in GPU memory and selects the requested frames. Color conversion, resize, and patchify then run on the GPU. This reduces CPU preprocessing work and avoids a host-to-GPU copy of the prepared image patches.
-
-![Experimental CPU and NVDEC paths, with 291 ms versus 58 ms per file for the five-frame request.](assets/01_hardware_video_decode_with_gpu_resident_output_draft.png)
-
-**Implementation** (sketch)
-
-Before:
-```python
-# CPU worker: decode, resize, and pack uint8 patches (see Section 10).
-frames = cpu_reader.decode_images_from_frame_indices(frame_indices)
-patches_u8 = make_uint8_patches(frames)
-
-# Trainer: copy the image patches from host memory to the GPU.
-patches = patches_u8.to(device, non_blocking=True)
-```
-
-After (experimental path):
-```python
-# Intended to run in the trainer process, using a video path and frame indices.
-reader = NvDecVideoReader(video_path, gpu_id=gpu_id)
-
-# The reader checks the keyframe layout, decodes a contiguous range, and converts NV12 to RGB on the GPU using limited-range BT.601.
-frames = reader.decode_images_from_frame_indices(frame_indices)
-
-# Resize and patchify use GPU-resident frames and leave the resulting patches on the GPU.
-patches, grid = resize_and_patchify(frames, min_pixels=min_pixels, max_pixels=max_pixels)
-```
-
-**Experiment data** (internal data, for reference)
-
-In a single-H100 microbenchmark requesting five frames per video file, decode time per file was **291 ms** with the CPU reader and **58 ms** with NVDEC. GPU resize and patchify together took **0.6 ms per camera**.
-
-**When to use** Use the [dataloader harness in Chapter 05, Section 8](05_Efficiency_Measurement.md) to measure data loading on its own. Try NVDEC if CPU video decode limits throughput and GPU decoder capacity and memory are available. Reuse the camera and frame selection rules in Sections 2 and 4 and the uint8 patch format in Section 10. Before adopting it, compare decoded frames, measure gains in a full-training A/B, and verify CPU fallback for unsupported videos.
-
----
-
-## 17. GPU preprocessing: move rectification and resize to the GPU
-
-**Idea**
-
-In this cross-project example, CPU workers still decode video. After decoding, PyTorch GPU operations handle image preparation: `torch.index_select` remaps pixels using the camera calibration, and `torch.nn.functional.interpolate` resizes the image. This moves per-pixel preprocessing off the CPU workers. Section 16 uses NVDEC to move video decoding itself to the GPU’s hardware decoder.
-
-The two techniques can run in one GPU pipeline: **GPU decode → rectification → resize → patchify**. Apply rectification to the full-resolution RGB frames from NVDEC before resizing and packing. Training gains from the combined path have not been measured.
-
-![The left shows rectification and resize moving from CPU workers to GPU. The right compares total training throughput on eight H100 GPUs.](assets/01_rectify_and_resize_on_the_gpu_cross_team_example.png)
-
-The left shows where image preparation runs. The right compares CPU and GPU image preparation. Prefetching the next batch, shown in the flow, was added later.
-
-**Implementation** (sketch)
-
-```python
-# frames are [N, 3, H, W] uint8 images on the GPU; pixel_map.indices is on the same device.
-target_height, target_width = pixel_map.indices.shape
-indices = rearrange(pixel_map.indices, "h w -> (h w)")
-packed = rearrange(frames, "n ch h w -> n (h w) ch")
-# Gather source pixels using the map computed from camera calibration.
-rectified = torch.index_select(packed, 1, indices.clamp_min(0))
-# Fill invalid positions with black, then resize with the CPU path’s settings.
-rectified.masked_fill_(rearrange(indices < 0, "p -> 1 p 1"), 0)
-rectified = rearrange(rectified, "n (h w) ch -> n ch h w", h=target_height, w=target_width)
-resized = F.interpolate(
-    rectified.to(torch.float32), size=output_size, mode="bilinear",
-    align_corners=False, antialias=True,
-)
-return resized.round().to(torch.uint8).to(torch.float32).div_(BYTE_VALUE_MAX)
-```
-
-**Experiment data** (internal data, for reference)
-
-| Metric | CPU preprocessing | GPU preprocessing |
-|---|---:|---:|
-| Training throughput, all eight H100 GPUs | 5.45 examples/s | 19.71 examples/s |
-| Peak memory per GPU | 40.26 GB | 43.34 GB |
-
-Both runs used CPU video decoding. The source timed 300 steps after 30 warmup steps, including pauses and the final checkpoint save. Across 270 images, fewer than 0.003% of pixels differed from the CPU path, each by at most one level. The benchmark compares the CPU and GPU preprocessing paths. Prefetch was a follow-up.
-
-**When to use** Isolate data loading with the [Chapter 05 dataloader harness](05_Efficiency_Measurement.md). Try moving rectification and resize to the GPU when a worker CPU profile shows they dominate preprocessing and the GPU has compute and memory headroom. Keep the model and workload fixed, check the preprocessing outputs, then compare full-training throughput and peak memory per GPU.

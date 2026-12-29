@@ -4,7 +4,7 @@
 
 优化项持续更新，按以下数据处理链路整理：
 
-**数据初始化 → 视频解码 → 图像预处理 → Dataloader 资源与内存管理 → GPU 预处理**
+**数据初始化 → 视频解码 → 图像预处理 → Dataloader 资源与内存管理**
 
 1. 数据初始化：减少元数据加载与处理开销
 2. 视频解码：先选相机，按需打开视频
@@ -13,16 +13,16 @@
 5. 视频解码：利用 MP4 自带的索引找关键帧，减少读盘开销
 6. 视频解码：从关键帧开始解码，复用缓存中的读取器
 7. 视频解码：提前分配输出张量，减少整批拷贝
-8. 图像预处理：删除无用原始帧，减少内存占用与传输开销
-9. 图像预处理：先用 uint8 缩放，再转浮点
-10. 图像预处理：传输 uint8 patch，在 GPU 上归一化
-11. Dataloader 资源管理：减少每个样本的重复工作
-12. Dataloader 资源管理：为 worker 与 trainer 划分独立物理核
-13. Dataloader 资源管理：实测 worker 数和预取深度
-14. Dataloader 内存管理：筛选辅助表并保留列式格式
-15. Dataloader 内存管理：各 DP rank 只保留所需元数据，减少主机内存占用
-16. GPU 预处理：用 NVDEC 解码，帧留在 GPU
-17. GPU 预处理：在 GPU 上做图像校正和 resize
+8. 视频解码：用 NVDEC 解码，帧留在 GPU
+9. 图像预处理：删除无用原始帧，减少内存占用与传输开销
+10. 图像预处理：先用 uint8 缩放，再转浮点
+11. 图像预处理：传输 uint8 patch，在 GPU 上归一化
+12. 图像预处理：在 GPU 上做图像校正和 resize
+13. Dataloader 资源管理：减少每个样本的重复工作
+14. Dataloader 资源管理：为 worker 与 trainer 划分独立物理核
+15. Dataloader 资源管理：实测 worker 数和预取深度
+16. Dataloader 内存管理：筛选辅助表并保留列式格式
+17. Dataloader 内存管理：各 DP rank 只保留所需元数据，减少主机内存占用
 
 ---
 
@@ -95,6 +95,8 @@ def read_metadata(metadata_path):
 ---
 
 **视频解码流程**　先确定要读取的相机和并发方式，再为每个相机选帧，查找目标帧之前的关键帧，从那里开始解码，并把所需帧直接写入输出张量。
+
+---
 
 ## 2. 视频解码：先选相机，按需打开视频
 
@@ -367,7 +369,7 @@ if self._path is not None:
 
 - 以取 4 帧为例，旧 reader 会读取整个 20–40 MB 的 MP4 文件，改用索引后读量估算为 1–2 MB。
 - 在四组测试视频中，直接从文件解码与先把 MP4 字节读入内存再解码，取相同帧号得到的像素完全一致。
-- 2B 阶段二、4 节点的端到端耗时从 1.083 降到 0.820 s/step，这是第 11 项中四项 worker 改动的组合结果。
+- 2B 阶段二、4 节点的端到端耗时从 1.083 降到 0.820 s/step，这是第 13 项中四项 worker 改动的组合结果。
 
 **适用场景** 取少量帧却读了整个文件，或某个节点的 forward 在运行中逐渐变慢、其他 rank 在等它。先用 [05 章的 dataloader harness](05_Efficiency_Measurement_cn.md) 查读盘与解码耗时，再看慢节点是否有大量未关闭的视频文件。
 
@@ -466,7 +468,47 @@ tensors[output_slots[cur_frame_idx]].copy_(frame_tensor)  # 直接原地拷进�
 
 ---
 
-## 8. 图像预处理：删除无用原始帧，减少内存占用与传输开销
+## 8. 视频解码：用 NVDEC 解码，帧留在 GPU
+
+**思路**
+
+原流程由 CPU worker 解码视频、缩放图像并打包 patch，再把 patch 拷到 GPU。实验方案改为传视频路径和所需帧号，由 GPU 的硬件解码器 NVDEC 解码连续帧区间，再选出所需帧。解码后的帧留在 GPU，随后在 GPU 上做颜色转换、resize 和 patchify。这样可以减轻 CPU 解码和预处理开销，也省去把已处理的图像 patch 从主机拷到 GPU。
+
+![实验中的 CPU 和 NVDEC 路径，两种方式的五帧请求分别用时 291 和 58 ms 每文件。](assets/01_hardware_video_decode_with_gpu_resident_output_draft.png)
+
+**实现**（示意）
+
+改动前:
+```python
+# CPU worker：解码、resize、打包 uint8 patch（见第 11 项）。
+frames = cpu_reader.decode_images_from_frame_indices(frame_indices)
+patches_u8 = make_uint8_patches(frames)
+
+# trainer：把图像 patch 从主机拷到 GPU。
+patches = patches_u8.to(device, non_blocking=True)
+```
+
+改动后（实验路径）:
+```python
+# 计划在 trainer 进程运行。输入是视频路径和帧号。
+reader = NvDecVideoReader(video_path, gpu_id=gpu_id)
+
+# reader 检查首关键帧布局，解码连续区间再选帧，并在 GPU 上用 limited-range BT.601 将 NV12 转为 RGB。
+frames = reader.decode_images_from_frame_indices(frame_indices)
+
+# resize 和 patchify 直接读取 GPU 上的帧，输出也留在 GPU。
+patches, grid = resize_and_patchify(frames, min_pixels=min_pixels, max_pixels=max_pixels)
+```
+
+**实验数据**（内部数据供参考）
+
+单张 H100 的微基准中，每个视频文件请求 5 帧，CPU reader 和 NVDEC 的单文件解码耗时分别为 **291 ms 和 58 ms**。解码后的 resize 和 patchify 在 GPU 上合计耗时 **0.6 ms/相机**。
+
+**适用场景** 用 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 单测数据加载。如果 CPU 视频解码拖慢供给，且 GPU 解码器和显存有余量，可以试 NVDEC。可以沿用第 2、4 项的选相机和选帧规则，以及第 11 项的 uint8 patch 格式。接入训练前，仍需核对解码结果，用完整训练 A/B 测收益，并验证不支持的视频怎么回退到 CPU。
+
+---
+
+## 9. 图像预处理：删除无用原始帧，减少内存占用与传输开销
 
 **思路**:
 
@@ -520,7 +562,7 @@ eval_sample = process_sample(eval_raw_sample)
 
 ---
 
-## 9. 图像预处理：先用 uint8 缩放，再转浮点
+## 10. 图像预处理：先用 uint8 缩放，再转浮点
 
 **思路**
 
@@ -557,7 +599,7 @@ result = image_processor(images=frames, return_tensors="pt", do_rescale=True)
 
 ---
 
-## 10. 图像预处理：传输 uint8 patch，在 GPU 上归一化
+## 11. 图像预处理：传输 uint8 patch，在 GPU 上归一化
 
 **思路**:
 
@@ -596,7 +638,49 @@ pixels = (pixels - 127.5) / 127.5
 
 ---
 
-## 11. Dataloader 资源管理：减少每个样本的重复工作
+## 12. 图像预处理：在 GPU 上做图像校正和 resize
+
+**思路**
+
+CPU worker 解码后，把图像交给 PyTorch 的 GPU 算子：用 `torch.index_select` 按相机标定映射校正像素，再用 `torch.nn.functional.interpolate` 做 resize。这样把逐像素预处理移出 CPU worker。第 8 项的 NVDEC 则把视频解码本身交给 GPU 的硬件解码器。两项可以组合成一条 GPU 路径：**GPU 解码 → 校正 → resize → patchify**。在 NVDEC 输出原分辨率 RGB 帧后接入校正，再缩放和打包。
+
+![左侧对比校正和 resize 从 CPU worker 移到 GPU，右侧是 8 张 H100 的训练总吞吐对照。](assets/01_rectify_and_resize_on_the_gpu_cross_team_example.png)
+
+图左展示预处理的位置变化，图右比较 CPU 和 GPU 预处理的训练吞吐。图中画出的下一批图像预取是后续改动。
+
+**实现**（示意）
+
+```python
+# frames 是 GPU 上的 [N, 3, H, W] uint8 图像；pixel_map.indices 和图像在同一设备。
+target_height, target_width = pixel_map.indices.shape
+indices = rearrange(pixel_map.indices, "h w -> (h w)")
+packed = rearrange(frames, "n ch h w -> n (h w) ch")
+# 根据相机标定预先算出的像素映射，从原图取出对应像素。
+rectified = torch.index_select(packed, 1, indices.clamp_min(0))
+# 将无效位置填黑，再按 CPU 路径的设置做 resize。
+rectified.masked_fill_(rearrange(indices < 0, "p -> 1 p 1"), 0)
+rectified = rearrange(rectified, "n (h w) ch -> n ch h w", h=target_height, w=target_width)
+resized = F.interpolate(
+    rectified.to(torch.float32), size=output_size, mode="bilinear",
+    align_corners=False, antialias=True,
+)
+return resized.round().to(torch.uint8).to(torch.float32).div_(BYTE_VALUE_MAX)
+```
+
+**实验数据**（内部数据供参考）
+
+| 指标 | CPU 预处理 | GPU 预处理 |
+|---|---:|---:|
+| 8 张 H100 的训练总吞吐 | 5.45 examples/s | 19.71 examples/s |
+| 每 GPU 峰值显存 | 40.26 GB | 43.34 GB |
+
+两组都由 CPU 解码。30 步 warmup 后统计 300 步，耗时含暂停与最终 checkpoint 保存。270 张图像中，少于 0.003% 的像素与 CPU 路径不同，差异最多 1 个等级。这组数据比较的是 CPU 和 GPU 预处理的差异。
+
+**适用场景** 用 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 单独测数据加载。如果 worker 的 CPU profile 显示镜头校正和 resize 占主要耗时，且 GPU 有计算和显存余量，可以试把这两步移到 GPU。保持模型和负载一致，核对预处理输出，再比较完整训练吞吐和每卡峰值显存。
+
+---
+
+## 13. Dataloader 资源管理：减少每个样本的重复工作
 
 **思路**
 
@@ -656,7 +740,7 @@ if self._path is not None:
 
 ---
 
-## 12. Dataloader 资源管理：为 worker 与 trainer 划分独立物理核
+## 14. Dataloader 资源管理：为 worker 与 trainer 划分独立物理核
 
 **思路**:
 
@@ -724,7 +808,7 @@ bind_trainer_and_workers(rank_core_groups, trainer_phys_cores=3)
 
 ---
 
-## 13. Dataloader 资源管理：实测 worker 数和预取深度
+## 15. Dataloader 资源管理：实测 worker 数和预取深度
 
 **思路**
 
@@ -757,7 +841,7 @@ train_policy:
 
 ---
 
-## 14. Dataloader 内存管理：筛选辅助表并保留列式格式
+## 16. Dataloader 内存管理：筛选辅助表并保留列式格式
 
 **思路**
 
@@ -805,7 +889,7 @@ meta_action_row = meta_action_db.loc[data["clip_key"]]
 
 ---
 
-## 15. Dataloader 内存管理：各 DP rank 只保留所需元数据，减少主机内存占用
+## 17. Dataloader 内存管理：各 DP rank 只保留所需元数据，减少主机内存占用
 
 **思路**
 
@@ -846,85 +930,3 @@ if self.config.rank_shard.world_size > 1:
 基线组保留整张元数据表后再启动 worker，优化组先按 DP rank 缩小元数据再启动 worker。两组均在第 9,500 步读取内存。优化后，每个节点所有 dataloader worker 的 **PSS 合计减少 73.5 GiB**，作业的 **cgroup 内存减少 64.1 GiB**。PSS 把进程独占内存全算给它，共享内存按进程数分摊。
 
 **适用场景** 每个 DP rank 只会采样整张表的一部分，但 worker 启动后仍保留大量无关行，导致训练期间主机内存偏高。按 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 拆开看数据加载，再在相同的 DP 配置和 worker 数下比较稳态的 worker PSS 和每节点 cgroup 内存。
-
----
-
-## 16. GPU 预处理：用 NVDEC 解码，帧留在 GPU
-
-**思路**
-
-原流程由 CPU worker 解码视频、缩放图像并打包 patch，再把 patch 拷到 GPU。实验方案改为传视频路径和所需帧号，由 GPU 的硬件解码器 NVDEC 解码连续帧区间，再选出所需帧。解码后的帧留在 GPU，随后在 GPU 上做颜色转换、resize 和 patchify。这样可以减轻 CPU 解码和预处理开销，也省去把已处理的图像 patch 从主机拷到 GPU。
-
-![实验中的 CPU 和 NVDEC 路径，两种方式的五帧请求分别用时 291 和 58 ms 每文件。](assets/01_hardware_video_decode_with_gpu_resident_output_draft.png)
-
-**实现**（示意）
-
-改动前:
-```python
-# CPU worker：解码、resize、打包 uint8 patch（见第 10 项）。
-frames = cpu_reader.decode_images_from_frame_indices(frame_indices)
-patches_u8 = make_uint8_patches(frames)
-
-# trainer：把图像 patch 从主机拷到 GPU。
-patches = patches_u8.to(device, non_blocking=True)
-```
-
-改动后（实验路径）:
-```python
-# 计划在 trainer 进程运行。输入是视频路径和帧号。
-reader = NvDecVideoReader(video_path, gpu_id=gpu_id)
-
-# reader 检查首关键帧布局，解码连续区间再选帧，并在 GPU 上用 limited-range BT.601 将 NV12 转为 RGB。
-frames = reader.decode_images_from_frame_indices(frame_indices)
-
-# resize 和 patchify 直接读取 GPU 上的帧，输出也留在 GPU。
-patches, grid = resize_and_patchify(frames, min_pixels=min_pixels, max_pixels=max_pixels)
-```
-
-**实验数据**（内部数据供参考）
-
-单张 H100 的微基准中，每个视频文件请求 5 帧，CPU reader 和 NVDEC 的单文件解码耗时分别为 **291 ms 和 58 ms**。解码后的 resize 和 patchify 在 GPU 上合计耗时 **0.6 ms/相机**。
-
-**适用场景** 用 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 单测数据加载。如果 CPU 视频解码拖慢供给，且 GPU 解码器和显存有余量，可以试 NVDEC。可以沿用第 2、4 项的选相机和选帧规则，以及第 10 项的 uint8 patch 格式。接入训练前，仍需核对解码结果，用完整训练 A/B 测收益，并验证不支持的视频怎么回退到 CPU。
-
----
-
-## 17. GPU 预处理：在 GPU 上做图像校正和 resize
-
-**思路**
-
-CPU worker 解码后，把图像交给 PyTorch 的 GPU 算子：用 `torch.index_select` 按相机标定映射校正像素，再用 `torch.nn.functional.interpolate` 做 resize。这样把逐像素预处理移出 CPU worker。第 16 项的 NVDEC 则把视频解码本身交给 GPU 的硬件解码器。两项可以组合成一条 GPU 路径：**GPU 解码 → 校正 → resize → patchify**。在 NVDEC 输出原分辨率 RGB 帧后接入校正，再缩放和打包。
-
-![左侧对比校正和 resize 从 CPU worker 移到 GPU，右侧是 8 张 H100 的训练总吞吐对照。](assets/01_rectify_and_resize_on_the_gpu_cross_team_example.png)
-
-图左展示预处理的位置变化，图右比较 CPU 和 GPU 预处理的训练吞吐。图中画出的下一批图像预取是后续改动。
-
-**实现**（示意）
-
-```python
-# frames 是 GPU 上的 [N, 3, H, W] uint8 图像；pixel_map.indices 和图像在同一设备。
-target_height, target_width = pixel_map.indices.shape
-indices = rearrange(pixel_map.indices, "h w -> (h w)")
-packed = rearrange(frames, "n ch h w -> n (h w) ch")
-# 根据相机标定预先算出的像素映射，从原图取出对应像素。
-rectified = torch.index_select(packed, 1, indices.clamp_min(0))
-# 将无效位置填黑，再按 CPU 路径的设置做 resize。
-rectified.masked_fill_(rearrange(indices < 0, "p -> 1 p 1"), 0)
-rectified = rearrange(rectified, "n (h w) ch -> n ch h w", h=target_height, w=target_width)
-resized = F.interpolate(
-    rectified.to(torch.float32), size=output_size, mode="bilinear",
-    align_corners=False, antialias=True,
-)
-return resized.round().to(torch.uint8).to(torch.float32).div_(BYTE_VALUE_MAX)
-```
-
-**实验数据**（内部数据供参考）
-
-| 指标 | CPU 预处理 | GPU 预处理 |
-|---|---:|---:|
-| 8 张 H100 的训练总吞吐 | 5.45 examples/s | 19.71 examples/s |
-| 每 GPU 峰值显存 | 40.26 GB | 43.34 GB |
-
-两组都由 CPU 解码。30 步 warmup 后统计 300 步，耗时含暂停与最终 checkpoint 保存。270 张图像中，少于 0.003% 的像素与 CPU 路径不同，差异最多 1 个等级。这组数据比较的是 CPU 和 GPU 预处理的差异。
-
-**适用场景** 用 [05 章第 8 项](05_Efficiency_Measurement_cn.md) 单独测数据加载。如果 worker 的 CPU profile 显示镜头校正和 resize 占主要耗时，且 GPU 有计算和显存余量，可以试把这两步移到 GPU。保持模型和负载一致，核对预处理输出，再比较完整训练吞吐和每卡峰值显存。
