@@ -533,6 +533,29 @@ torchrun --standalone --nproc_per_node 8 -m alpamayo2edge_sft.train_hf \
   trainer.report_to=wandb trainer.run_name="$RUN_NAME"
 ```
 
+For an eight-GPU PAI run on H20-3e, select `TRAIN_CONFIG=sft_joint_h20`
+before the training command above. This optional profile combines ZeRO-2,
+four examples per GPU, two accumulation steps, grouped vision attention,
+joint preprocessing and asynchronous epoch prefetch. It retains the standard
+validation and checkpoint schedule. See the [H20 benchmark guide](benchmark/README.md)
+for memory requirements, individual switches and measured results.
+
+For the default joint recipe with the released Cosmos3-Edge model, append either or both
+of these optional Hydra overrides. Both optimizations default to off.
+
+```bash
+  +joint_preprocessing.cache_mrope=true \
+  +joint_preprocessing.fast_trajectory=true
+```
+
+The mRoPE cache holds the last batch's position IDs and deltas. It checks the
+modality spans, attention mask, image grids, tensor metadata and merge factor on
+each call. Video inputs use the original implementation. The trajectory path
+fits each dense batch once and shares the unquantized FP32 actions between the
+future-token encoder and the expert. It keeps the Cholesky factors on CPU until
+the matching solve. The original path handles mixed batches, partial blocks and
+incompatible action spaces. Neither option changes the checkpoint format.
+
 For ONCE/Tartan, adapter overrides belong under `driving.train` or `driving.val`,
 for example `driving.train.sample_stride_seconds=4`. Defaults use all complete
 windows, five requested front-camera slots at `[-2, -1, -0.5, -0.1, 0]` seconds,
@@ -550,6 +573,48 @@ larger setting:
   +trainer.dataloader_persistent_workers=true \
   +trainer.dataloader_prefetch_factor=2
 ```
+
+For multi-epoch PAI training, you can start loading the next epoch while
+training on the last CPU batches of the current epoch. This is off by default.
+Use the following overrides together for the eight-worker configuration.
+
+```bash
+  trainer.dataloader_num_workers=8 \
+  +trainer.dataloader_persistent_workers=false \
+  +trainer.cross_epoch_prefetch_batches=9
+```
+
+The count is in per-rank CPU microbatches. With 46 microbatches per epoch,
+two per update and Accelerate's one-batch lookahead, 9 leaves about five
+updates for prefetch. The loader drains those batches in order, lets the
+old workers exit, then starts the next pool with an independent epoch and
+sampler. The pending data stays on the host until Accelerate needs it.
+Allow host RAM for the buffered tail alongside the normal prefetch queue.
+Choosing too many batches can stall the drain. Compare total training time
+including both the drain and the subsequent epoch transition.
+
+To overlap old-worker shutdown and new-worker startup with training, keep
+those overrides and add `+trainer.async_epoch_handoff=true`. This is opt-in.
+The training thread reads exactly the configured tail. A background thread
+then exhausts the previous iterator, waits for its workers to exit and starts
+the next iterator. The first request in the next epoch joins the handoff and
+propagates any error. Accelerate still transfers batches to the GPU.
+
+The asynchronous path requires Python multiprocessing `forkserver` support
+and picklable CPU-only dataset, collator and worker initialization code. It
+configures the rank's forkserver preload modules before first use, without
+changing the default multiprocessing start method. It snapshots the PAI
+dataset and collator in host shared memory once per rank. New workers restore
+their own objects with the requested epoch. Use immutable preprocessing
+settings throughout training and allow memory for worker-local processors.
+Include the initial snapshot and worker startup in end-to-end comparisons.
+If iterating the base loader directly and stopping early, close the iterator
+and call `loader.base_dataloader.close()` to discard a pending handoff.
+
+This option expects an ordered PyTorch loader, Accelerate's seedable random
+sampler and a PAI dataset with epoch-indexed sampling. Set the count to zero
+to restore the ordinary loader. Partial epochs, resuming mid-epoch and
+custom datasets with worker-local random transforms have not been validated.
 
 Use a unique output directory for each new run. To resume, retain the original
 `TRAIN_OUTPUT`, `RUN_NAME`, dataset/task selection, and overrides, and append

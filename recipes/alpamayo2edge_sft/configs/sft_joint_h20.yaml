@@ -1,0 +1,21 @@
+# Opt-in, single-node PAI profile. Eight ranks x four examples x two microbatches.
+defaults:
+  - sft_joint
+  - _self_
+
+paths:
+  output_dir: ./outputs/joint_h20
+
+joint_preprocessing:
+  grouped_vision_sdpa: true
+  cache_mrope: true
+  fast_trajectory: true
+
+trainer:
+  deepspeed: configs/deepspeed/zero2.json
+  per_device_train_batch_size: 4
+  gradient_accumulation_steps: 2
+  dataloader_num_workers: 8
+  dataloader_persistent_workers: false
+  cross_epoch_prefetch_batches: 9
+  async_epoch_handoff: true
