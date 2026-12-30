@@ -1,0 +1,18 @@
+defaults:
+  - sft_stage1
+  - _self_
+
+# Eight H20-3e GPUs. Preserve the optimizer and 16 accumulation passes.
+data:
+  collator:
+    pad_to_fixed_length: false
+
+model:
+  trim_prefix_logits: true
+  keep_last_text_layers: 12
+
+trainer:
+  dataloader_prefetch_factor: 5
+
+paths:
+  output_dir: ./outputs/stage1_h20
