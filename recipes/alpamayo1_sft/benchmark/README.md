@@ -70,7 +70,7 @@ this order:
 | --- | --- |
 | `baseline` | No data-loader workers, recipe caches, TF32, or cuDNN benchmarking |
 | `dataloader_workers` | 8 persistent workers with a prefetch factor of 4 |
-| `zip_collate_cache` | ZIP archive and collate-processor caches |
+| `zip_collate_cache` | Bounded per-worker ZIP feature cache (`performance.zip_cache_max_entries`) and collate-processor cache |
 | `tf32_cudnn_benchmark` | TF32 and cuDNN algorithm benchmarking |
 
 ## Read the Results

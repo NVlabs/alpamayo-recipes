@@ -69,9 +69,11 @@ trainer:
 task_name: alpamayo_r1_sft
 run_name: ${task_name}_${now:%Y%m%d}_${now:%H%M%S}
 
-# Data-pipeline optimizations. Disable zip_cache if CPU RAM is tight on large chunk ranges.
+# Data-pipeline optimizations. zip_cache is a per-worker LRU of (clip, feature) readers; lower
+# zip_cache_max_entries, dataloader_num_workers, or dataloader_prefetch_factor if CPU RAM is tight.
 performance:
   zip_cache: true
+  zip_cache_max_entries: 16
   collate_cache: true
   tf32: true
   cudnn_benchmark: true

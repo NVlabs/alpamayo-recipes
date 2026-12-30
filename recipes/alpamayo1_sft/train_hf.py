@@ -25,6 +25,7 @@ from alpamayo.common import misc
 from alpamayo1_sft.trainer import ReasoningVLA_Trainer
 from alpamayo1_sft.trainer import TrainingArguments
 from alpamayo1_sft.performance.apply_optimizations import (
+    DEFAULT_ZIP_CACHE_MAX_ENTRIES,
     apply_model_optimizations,
     apply_runtime_optimizations,
     enable_zip_cache,
@@ -52,7 +53,9 @@ def train(cfg: DictConfig) -> None:
     perf = perf_plain(cfg)
     apply_runtime_optimizations({"optimizations": perf})
     if perf.get("zip_cache", False):
-        enable_zip_cache()
+        enable_zip_cache(
+            max_entries=perf.get("zip_cache_max_entries", DEFAULT_ZIP_CACHE_MAX_ENTRIES)
+        )
 
     misc.seed_everything(42)
 
