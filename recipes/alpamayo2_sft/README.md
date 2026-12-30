@@ -214,6 +214,18 @@ torchrun \
 
 Stage 2 freezes the VLM and trains only the diffusion expert.
 
+For a single node with eight H20-3e GPUs, use `--config-name sft_stage2_h20`
+with `torchrun --standalone --nproc_per_node=8` and the same data and model
+arguments. This option replicates the frozen VLM on each device and requires
+more device memory. See the [Stage 2 timings, memory use and validation](benchmark/stage2/README.md)
+before selecting the configuration.
+
+For repeated training over fixed clips with a frozen Stage 1 model, the
+optional [offline KV cache](benchmark/stage2/kv-cache.md) reuses the VLM
+prefix. Generation and validation still use the online model. See the
+[five-epoch comparison](benchmark/stage2/reuse/README.md) for the cost of building
+the cache, when it paid for itself and validation after 20 updates.
+
 ## Validation Loss
 
 Validation loss supports distributed ZeRO-3 evaluation:

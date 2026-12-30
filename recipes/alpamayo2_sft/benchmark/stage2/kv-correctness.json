@@ -1,0 +1,30 @@
+{
+  "model": "Alpamayo2-Super",
+  "stage1_checkpoint": "sft_stage1_h20 update 3",
+  "seed": 42,
+  "cpu": {
+    "train_clips": 1,
+    "validation_clips": 1,
+    "validation_chunk": 99,
+    "num_trajectories": 6,
+    "optimizer": "AdamW",
+    "lr": 0.0004,
+    "bytes": 1393610079,
+    "shape": [
+      64,
+      2,
+      1,
+      8,
+      5316,
+      128
+    ],
+    "online_loss": 0.28782257437705994,
+    "cached_loss": 0.28782257437705994,
+    "identical_gradients": 717,
+    "identical_predictions": true,
+    "identical_weights": true,
+    "online_minade6": 0.5326876640319824,
+    "cached_minade6": 0.5326876640319824,
+    "identical_trajectories": true
+  }
+}

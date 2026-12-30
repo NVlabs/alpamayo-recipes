@@ -1,0 +1,8 @@
+defaults:
+  - sft_stage2_h20
+  - _self_
+
+# Use a separate directory for every frozen checkpoint and training split.
+expert_cache_dir: ???
+paths:
+  output_dir: ./outputs/stage2_h20_kv

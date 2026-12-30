@@ -1,0 +1,72 @@
+{
+  "n": 20,
+  "epochs": 5,
+  "build_s": 579.4966087341309,
+  "build_compute_and_write_s": 490.314275495708,
+  "v2_comparison": {
+    "samples": 897,
+    "crc_matches": 897
+  },
+  "cold": {
+    "mode": "cold",
+    "samples": 897,
+    "bytes": 1250068240863,
+    "pages": 305192589,
+    "resident": 0
+  },
+  "end_after_export": {
+    "mode": "status",
+    "samples": 897,
+    "bytes": 1250068240863,
+    "pages": 305192589,
+    "resident": 284847732
+  },
+  "cold_control_s": 18.631070613861084,
+  "online_launch_to_train_s": 132.20109295845032,
+  "kv_launch_to_train_s": 123.47922945022583,
+  "crossover_step": 5,
+  "through_step20": {
+    "step": 20,
+    "epoch": 5,
+    "online_s": 62.72358179092407,
+    "online_cumulative_s": 2544.4341745376587,
+    "online_loss": 0.5228,
+    "kv_s": 6.794715642929077,
+    "kv_cumulative_s": 948.1505625247955,
+    "kv_loss": 0.5228,
+    "kv_bytes": 189530970744,
+    "read_bytes": 4096,
+    "speedup": 2.6835760849650057
+  },
+  "online_with_eval_and_export_s": 2685.012209892273,
+  "kv_with_eval_and_export_s": 1111.375874042511,
+  "validation": {
+    "online-1": {
+      "train_loss": 0.5131148844957352,
+      "eval_loss": 0.4046606123447418,
+      "min_ade_m": 0.8089720762893557
+    },
+    "natural-1": {
+      "train_loss": 0.513110774755478,
+      "eval_loss": 0.40468546748161316,
+      "min_ade_m": 0.8090784356743097
+    }
+  },
+  "max_logged_loss_diff": 9.999999999998899e-05,
+  "online_vs_kv": {
+    "tensors": 1782,
+    "elements": {
+      "vlm": 33396711664,
+      "expert": 2417222692
+    },
+    "different_tensors": {
+      "0-1": {
+        "by_module": {
+          "expert": 457
+        },
+        "max_abs_delta": 3.0517578125e-05,
+        "unequal_values": 3326463
+      }
+    }
+  }
+}

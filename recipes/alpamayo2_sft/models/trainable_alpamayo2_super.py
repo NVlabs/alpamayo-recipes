@@ -3,22 +3,23 @@
 
 """Training extension for the released Alpamayo 2 Super model."""
 
+import json
 from contextlib import nullcontext
 from dataclasses import dataclass
-import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Self
 
 import torch
+from alpamayo2_super.models.alpamayo2_super import Alpamayo2Super
+from alpamayo2_super.models.utils import IGNORE_INDEX, compute_next_token_loss, fuse_traj_tokens
 from safetensors.torch import load_file
+from transformers.cache_utils import DynamicCache
 from transformers.integrations.deepspeed import (
     _load_state_dict_into_zero3_model,
     is_deepspeed_zero3_enabled,
 )
 from transformers.utils import ModelOutput
-
-from alpamayo2_super.models.alpamayo2_super import Alpamayo2Super
-from alpamayo2_super.models.utils import IGNORE_INDEX, compute_next_token_loss, fuse_traj_tokens
 
 
 @dataclass
@@ -185,18 +186,14 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
             others_ce=other_loss.detach(),
         )
 
-    def _forward_expert(
-        self,
-        tokenized_data: dict[str, Any],
-        traj_data: dict[str, torch.Tensor],
-        labels_mask: torch.Tensor | None = None,
-        expert_skip_vlm_lm_head: bool = False,
-        **kwargs: Any,
-    ) -> Alpamayo2SuperSFTOutput:
-        """Train the expert against a cropped, frozen VLM KV cache."""
-        if expert_skip_vlm_lm_head and self.config.cotrain_expert_vlm:
+    def frozen_vlm_prefix(self, tokenized_data, traj_data, **kwargs):
+        """Produce the expert prefix without logits, gradients or future KV entries."""
+        if self.training_stage != "expert" or self.config.cotrain_expert_vlm:
             raise ValueError("VLM LM-head bypass requires a frozen VLM")
+        outputs, mask, _ = self._expert_prefix(tokenized_data, traj_data, True, **kwargs)
+        return outputs, mask
 
+    def _expert_prefix(self, tokenized_data, traj_data, expert_skip_vlm_lm_head, **kwargs):
         tokenized_data = dict(tokenized_data)
         tokenized_data["input_ids"] = fuse_traj_tokens(
             self.history_traj_tokenizer,
@@ -205,10 +202,6 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
             traj_data,
             self.config.traj_ids,
         )
-        labels = tokenized_data["input_ids"].clone()
-        if labels_mask is not None:
-            labels = torch.where(labels_mask, labels, IGNORE_INDEX)
-
         context = nullcontext() if self.config.cotrain_expert_vlm else torch.no_grad()
         with context:
             if expert_skip_vlm_lm_head:
@@ -227,6 +220,36 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
         cache_attention_mask = tokenized_data.get("attention_mask")
         if cache_attention_mask is not None:
             cache_attention_mask = cache_attention_mask[:, :crop_length]
+        return vlm_outputs, cache_attention_mask, tokenized_data["input_ids"]
+
+    def _forward_expert(
+        self,
+        tokenized_data: dict[str, Any],
+        traj_data: dict[str, torch.Tensor],
+        labels_mask: torch.Tensor | None = None,
+        expert_skip_vlm_lm_head: bool = False,
+        **kwargs: Any,
+    ) -> Alpamayo2SuperSFTOutput:
+        """Train the expert against a cropped, frozen VLM KV cache."""
+        if expert_skip_vlm_lm_head and self.config.cotrain_expert_vlm:
+            raise ValueError("VLM LM-head bypass requires a frozen VLM")
+
+        if "cached_kv" in tokenized_data:
+            if not expert_skip_vlm_lm_head or self.config.cotrain_expert_vlm:
+                raise ValueError("Cached KV requires frozen-VLM expert training")
+            packed = tokenized_data["cached_kv"]
+            cache_attention_mask = tokenized_data["attention_mask"]
+            if packed.dtype != torch.bfloat16 or packed.shape[-2] != cache_attention_mask.shape[-1]:
+                raise ValueError("Unexpected cached KV dtype or prefix length")
+            # Expert attention appends to this cache. Always reconstruct a fresh one.
+            vlm_outputs = SimpleNamespace(
+                past_key_values=DynamicCache(ddp_cache_data=packed.unbind(0)),
+                rope_deltas=tokenized_data["rope_deltas"],
+            )
+        else:
+            vlm_outputs, cache_attention_mask, input_ids = self._expert_prefix(
+                tokenized_data, traj_data, expert_skip_vlm_lm_head, **kwargs
+            )
         expert_outputs = self._run_expert_training(
             traj_data=traj_data,
             vlm_outputs=vlm_outputs,
@@ -234,6 +257,11 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
         )
         loss = expert_outputs.loss * self.config.loss_weights.get("future_traj", 1.0)
         if self.config.cotrain_expert_vlm:
+            labels = (
+                input_ids
+                if labels_mask is None
+                else torch.where(labels_mask, input_ids, IGNORE_INDEX)
+            )
             loss += compute_next_token_loss(
                 vlm_outputs.logits,
                 labels,
@@ -287,9 +315,7 @@ class TrainableAlpamayo2Super(Alpamayo2Super):
         )
         attention_mask = None
         if cache_attention_mask is not None:
-            expert_token_mask = cache_attention_mask.new_ones(
-                (batch_size, expert_embeds.shape[1])
-            )
+            expert_token_mask = cache_attention_mask.new_ones((batch_size, expert_embeds.shape[1]))
             attention_mask = torch.cat([cache_attention_mask, expert_token_mask], dim=1)
 
         forward_kwargs = {}

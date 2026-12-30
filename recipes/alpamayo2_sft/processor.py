@@ -3,11 +3,11 @@
 
 """Data preprocessing for Alpamayo 2 Super SFT."""
 
+from collections.abc import Callable
 from functools import partial
-from typing import Any, Callable
+from typing import Any
 
 import torch
-
 from alpamayo2_super.chat_template.conversation import build_conversation
 from alpamayo2_super.config import (
     Alpamayo2SuperConfig,
@@ -15,8 +15,8 @@ from alpamayo2_super.config import (
     resolve_checkpoint_name_or_path,
 )
 from alpamayo2_super.helper import get_processor
-from alpamayo2_sft.label_mask import get_assistant_mask
 
+from alpamayo2_sft.label_mask import get_assistant_mask
 
 _TRAJECTORY_KEYS = (
     "ego_history_xyz",
@@ -101,10 +101,12 @@ class Alpamayo2SuperCollator:
         model_config: Alpamayo2SuperConfig,
         max_length: int,
         pad_to_fixed_length: bool = True,
+        expert_skip_vlm_lm_head: bool = False,
     ) -> None:
         self.data_processor = Alpamayo2SuperProcessor(model_config)
         self.max_length = max_length
         self.pad_to_fixed_length = pad_to_fixed_length
+        self.expert_skip_vlm_lm_head = expert_skip_vlm_lm_head
 
     def __call__(self, samples: list[dict[str, Any]]) -> dict[str, Any]:
         """Collate samples into token inputs, trajectories, and a label mask."""
@@ -161,11 +163,14 @@ class Alpamayo2SuperCollator:
             for key in _TRAJECTORY_KEYS
             if key in samples[0]
         }
-        return {
+        batch = {
             "tokenized_data": tokenized_data,
             "traj_data": traj_data,
             "labels_mask": labels_mask,
         }
+        if self.expert_skip_vlm_lm_head and not generation_mode:
+            batch["expert_skip_vlm_lm_head"] = True
+        return batch
 
 
 def get_preprocess_data_fn_from_model_config(
