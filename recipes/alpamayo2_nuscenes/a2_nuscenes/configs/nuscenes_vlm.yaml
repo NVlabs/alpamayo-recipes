@@ -1,0 +1,15 @@
+defaults:
+  - sft_stage1
+  - nuscenes
+  - _self_
+
+nuscenes:
+  rig: a2s
+
+trainer:
+  deepspeed: configs/deepspeed/zero3_optimizer_offload.json
+  num_train_epochs: 3
+  learning_rate: 3.0e-6
+  warmup_steps: 0
+  warmup_ratio: 0.1
+  lr_scheduler_type: cosine

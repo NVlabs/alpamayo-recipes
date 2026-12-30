@@ -257,6 +257,16 @@ def test_recipe_packages_keep_recipe_local_metadata() -> None:
             ]
             assert "alpamayo-recipes" in pyproject["dependency-groups"]["shared"]
             assert "shared" in pyproject["tool"]["uv"]["default-groups"]
+        elif recipe_dir.name == "alpamayo2_nuscenes":
+            # The model environments import this package directly from the recipe directory.
+            assert "alpamayo-recipes" in dependencies
+            assert pyproject["tool"]["setuptools"]["packages"] == [
+                "a2_nuscenes", "a2_nuscenes.configs"
+            ]
+            assert (recipe_dir / "a2_nuscenes" / "__init__.py").is_file()
+            assert pyproject["tool"]["setuptools"]["package-data"]["a2_nuscenes"] == [
+                "configs/*.yaml", "virtual120_cameras.json"
+            ]
         elif recipe_dir.name == "alpamayo2edge_moe":
             # The MoE package depends on the sibling Edge SFT recipe.
             assert pyproject["tool"]["setuptools"]["package-dir"] == {recipe_dir.name: "."}

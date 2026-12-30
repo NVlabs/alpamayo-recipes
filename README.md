@@ -79,6 +79,7 @@ End-to-end recipes for the Alpamayo VLA models, covering supervised fine-tuning 
 | [`recipes/alpamayo1_sft/`](recipes/alpamayo1_sft/README.md) | Alpamayo 1 supervised fine-tuning with Hugging Face Trainer and DeepSpeed | SFT |
 | [`recipes/alpamayo1_5_sft/`](recipes/alpamayo1_5_sft/README.md) | Alpamayo 1.5 supervised fine-tuning with Hugging Face Trainer and DeepSpeed | SFT |
 | [`recipes/alpamayo2_sft/`](recipes/alpamayo2_sft/README.md) | Alpamayo 2 Super supervised fine-tuning with Hugging Face Trainer and DeepSpeed | SFT |
+| [`recipes/alpamayo2_nuscenes/`](recipes/alpamayo2_nuscenes/README.md) | Adapt nuScenes cameras for Alpamayo 2 Edge and Super, evaluate before and after SFT, and compare AlpaSim rollouts | Evaluation, SFT |
 | [`recipes/alpamayo2edge_sft/`](recipes/alpamayo2edge_sft/README.md) | Alpamayo 2 Edge joint VLM and trajectory-expert fine-tuning, with optional navigation and CoT supervision | SFT |
 | [`recipes/alpamayo2edge_moe/`](recipes/alpamayo2edge_moe/README.md) | Compose the Alpamayo 2 Edge base with a same-base Tartan off-road expert through learned observation-conditioned routers, with matched trajectory-only evaluation on TartanDrive and PAI | MoE |
 | [`recipes/alpamayo2edge_robotics_sft/`](recipes/alpamayo2edge_robotics_sft/README.md) | Alpamayo 2 Edge for Robotics waypoint fine-tuning of the indoor embodiment on episodes in the LeRobot format | SFT |

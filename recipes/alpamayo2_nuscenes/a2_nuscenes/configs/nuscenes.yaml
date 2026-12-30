@@ -1,0 +1,46 @@
+# @package _global_
+defaults:
+  - /preprocess@nuscenes.train.preprocess: trajectory
+  - /preprocess@nuscenes.holdout.preprocess: trajectory
+  - _self_
+
+nuscenes:
+  root: ???
+  index: ???
+  variant: native
+  rig: ???
+  every: 8
+  train:
+    _target_: a2_nuscenes.dataset.NuScenesDataset
+    _recursive_: false
+    root: ${nuscenes.root}
+    index: ${nuscenes.index}
+    rig: ${nuscenes.rig}
+    variant: ${nuscenes.variant}
+    split: train
+    every: ${nuscenes.every}
+    limit: null
+  holdout:
+    _target_: a2_nuscenes.dataset.NuScenesDataset
+    _recursive_: false
+    root: ${nuscenes.root}
+    index: ${nuscenes.index}
+    rig: ${nuscenes.rig}
+    variant: ${nuscenes.variant}
+    split: holdout
+    limit: null
+
+# Replace the entire PAI mappings, including their chunk and annotation options.
+data:
+  train_dataset: ${nuscenes.train}
+  val_dataset: ${nuscenes.holdout}
+  collator:
+    pad_to_fixed_length: false
+
+trainer:
+  max_steps: -1
+  gradient_accumulation_steps: 8
+  dataloader_num_workers: 0
+  eval_strategy: epoch
+  save_strategy: epoch
+  save_total_limit: 1
