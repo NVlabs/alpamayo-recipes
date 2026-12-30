@@ -6,7 +6,7 @@
 from typing import Any
 
 import torch
-from alpamayo2_edge.models.expert_utils import build_expert_pos_ids_and_attn_mask
+from alpamayo2_edge.models.alpamayo2_edge import Cot
 
 from alpamayo2edge_sft.models.utils import fuse_traj_tokens
 
@@ -97,33 +97,20 @@ def sample_anchored_trajectories(
     batch_size, prefix_length = input_ids.shape
     n_candidates = num_traj_sets * num_traj_samples
     expert_batch = batch_size * n_candidates
-    cache.batch_repeat_interleave(n_candidates)
-    # HF5 offsets refer to unpadded positions; expert offsets count cache columns.
-    rope_deltas = (rope_deltas - prompt_mask.eq(0).sum(dim=-1, keepdim=True)).repeat_interleave(
-        n_candidates, dim=0
+    # The prompt ends at its anchor: each row is a CoT of length zero, and the expert
+    # denoises all candidates behind it.
+    cot = Cot(
+        sequences=input_ids,
+        prompt_length=prefix_length,
+        cache=cache,
+        length=prefix_length,
+        offsets=input_ids.new_full((batch_size,), prefix_length),
+        # HF5 offsets refer to unpadded positions; expert offsets count cache columns.
+        rope_deltas=rope_deltas - prompt_mask.eq(0).sum(dim=-1, keepdim=True),
+        prefix_mask=prompt_mask,
+        samples_per_cot=n_candidates,
     )
-    prefix_mask = prompt_mask.repeat_interleave(n_candidates, dim=0)
-    action_dims = model.expert.action_space.get_action_space_dims()
-    position_ids, attention_mask = build_expert_pos_ids_and_attn_mask(
-        offset=input_ids.new_full((expert_batch,), prefix_length),
-        rope_deltas=rope_deltas,
-        kv_cache_seq_len=prefix_length,
-        n_diffusion_tokens=action_dims[0],
-        b_star=expert_batch,
-        device=input_ids.device,
-        prefix_mask=prefix_mask,
-    )
-    if model.expert.expert.config._attn_implementation == "flash_attention_2":
-        attention_mask = attention_mask[:, 0, 0].eq(0).to(prefix_mask.dtype)
-    sampled_action = model._sample_actions(
-        cache,
-        prefix_length,
-        position_ids,
-        attention_mask,
-        expert_batch,
-        input_ids.device,
-        diffusion_kwargs,
-    )
+    sampled_action = model._sample_actions(cot, diffusion_kwargs)
     pred_xyz, pred_rot = model.expert.action_space.action_to_traj(
         sampled_action,
         history["ego_history_xyz"][:, -1].repeat_interleave(n_candidates, dim=0),

@@ -141,21 +141,21 @@ def test_prefill_matches_stock_hf_cache_with_left_padding_and_stale_rope(
     model.vlm.model.rope_deltas = torch.full((7, 1), 13, dtype=torch.long)
     captured = []
 
-    def sample_actions(cache, length, positions, mask, batch, device, diffusion_kwargs):
-        assert length == tokenized["input_ids"].shape[1]
-        assert cache.get_seq_length() == length
-        assert batch == 12
-        captured.append((positions, mask))
-        visible = tokenized["attention_mask"].repeat_interleave(6, dim=0).bool()
-        for actual_layer, expected_layer in zip(cache.layers, expected.past_key_values.layers):
+    def sample_actions(cot, diffusion_kwargs):
+        assert cot.length == tokenized["input_ids"].shape[1]
+        assert cot.cache.get_seq_length() == cot.length
+        assert (cot.rows, cot.samples_per_cot) == (2, 6)
+        captured.append(cot)
+        visible = tokenized["attention_mask"].bool()
+        for actual_layer, expected_layer in zip(cot.cache.layers, expected.past_key_values.layers):
             for name in ("keys", "values"):
                 actual_values = getattr(actual_layer, name).transpose(1, 2)
-                expected_values = getattr(expected_layer, name).repeat_interleave(6, dim=0)
+                expected_values = getattr(expected_layer, name)
                 torch.testing.assert_close(
                     actual_values[visible], expected_values.transpose(1, 2)[visible],
                     atol=2e-6, rtol=2e-5,
                 )
-        return torch.zeros(batch, 4, 2, device=device)
+        return torch.zeros(cot.rows * cot.samples_per_cot, 4, 2)
 
     monkeypatch.setattr(model, "_sample_actions", sample_actions)
     monkeypatch.setattr(model.vlm, "generate", lambda **kwargs: pytest.fail("Must not decode CoT"))
@@ -168,13 +168,12 @@ def test_prefill_matches_stock_hf_cache_with_left_padding_and_stale_rope(
     assert xyz.shape == (2, 2, 3, 4, 3)
     assert rot.shape == (2, 2, 3, 4, 3, 3)
     assert logprob.shape == (2, 2, 3, 4)
-    positions, mask = captured[0]
+    cot = captured[0]
+    # The first action token's rotary position follows the visible prompt.
     offset = tokenized["attention_mask"].sum(-1, keepdim=True) + expected_deltas
-    expected_positions = offset.repeat_interleave(6, dim=0) + torch.arange(4)
-    torch.testing.assert_close(positions, expected_positions[None].expand(3, -1, -1))
-    assert mask.shape == (12, 1, 4, 14)
-    assert (mask[:6, :, :, :2] < -1e20).all()
-    assert (mask[..., 10:] == 0).all()  # All action tokens attend to each other.
+    torch.testing.assert_close(cot.rope_deltas + cot.offsets[:, None], offset)
+    # The expert's own mask hides these padding columns.
+    torch.testing.assert_close(cot.prefix_mask, tokenized["attention_mask"])
 
 
 def test_real_public_diffusion_is_seeded_and_preserves_reusable_inputs(model, monkeypatch):
@@ -298,16 +297,16 @@ def test_8192_padded_prefill_matches_native_cache_on_visible_tokens(model, monke
         key: torch.nn.functional.pad(value, (8192 - visible_length, 0), value=0)
         for key, value in tokenized.items()
     }
-    def sample_actions(cache, length, positions, mask, batch, device, diffusion_kwargs):
-        assert length == 8192
-        assert (mask[..., :8192 - visible_length] < -1e20).all()
-        for actual_layer, expected_layer in zip(cache.layers, expected.layers, strict=True):
+    def sample_actions(cot, diffusion_kwargs):
+        assert cot.length == 8192
+        assert cot.prefix_mask[:, :8192 - visible_length].eq(0).all()
+        for actual_layer, expected_layer in zip(cot.cache.layers, expected.layers, strict=True):
             for name in ("keys", "values"):
                 torch.testing.assert_close(
                     getattr(actual_layer, name)[..., -visible_length:, :],
                     getattr(expected_layer, name), atol=2e-6, rtol=2e-5,
                 )
-        return torch.zeros(batch, 4, 2)
+        return torch.zeros(cot.rows * cot.samples_per_cot, 4, 2)
     monkeypatch.setattr(model, "_sample_actions", sample_actions)
     xyz, _, logprob = model.sample_trajectories_from_data(data)
     assert torch.isfinite(xyz).all()

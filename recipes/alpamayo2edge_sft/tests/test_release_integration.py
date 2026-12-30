@@ -362,15 +362,17 @@ def test_expert_mask_scope_preserves_gradients_and_public_inference(tmp_path, st
     assert type(restored) is Alpamayo2Edge
     assert getattr(restored.expert.expert.config,"is_causal",True)==getattr(model.expert.expert.config,"is_causal",True)
     # Exercise the inherited inference denoiser after training and after native
-    # reload. It continues to accept the public explicit4D noncausal mask.
+    # reload, on a two-column prompt cache with the anchor as its last token.
+    from alpamayo2_edge.models.alpamayo2_edge import Cot
     prefix=[(torch.randn(1,2,2,16),torch.randn(1,2,2,16)) for _ in range(2)]
-    positions=torch.arange(2,6).view(1,1,4).expand(3,1,4)
     outputs=[]
     with torch.no_grad():
         for inference_model in (model,restored):
             cache=DynamicCache([(k.clone(),v.clone()) for k,v in prefix])
-            outputs.append(inference_model._sample_actions(cache,2,positions,
-                torch.zeros(1,1,4,6),1,torch.device('cpu'),
+            cot=Cot(sequences=torch.zeros(1,2,dtype=torch.long),prompt_length=2,cache=cache,
+                length=2,offsets=torch.tensor([2]),rope_deltas=torch.zeros(1,1,dtype=torch.long),
+                prefix_mask=torch.ones(1,2,dtype=torch.long),samples_per_cot=1)
+            outputs.append(inference_model._sample_actions(cot,
                 {'inference_step':2,'generator':torch.Generator().manual_seed(129)}))
             assert cache.get_seq_length()==2
     torch.testing.assert_close(outputs[0],outputs[1],rtol=0,atol=0)

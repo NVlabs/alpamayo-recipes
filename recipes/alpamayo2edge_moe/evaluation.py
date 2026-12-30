@@ -231,28 +231,21 @@ def predict_native(
     sample_actions = model._sample_actions
     action_calls = 0
 
-    def routed_actions(_model, *args, **kwargs):
+    def routed_actions(_model, cot, diffusion_kwargs):
         nonlocal action_calls
         action_calls += 1
         if action_calls != 1:
             raise ValueError("One clip must invoke native Cosmos3-Edge diffusion exactly one time")
-        attention = kwargs.get("attention_mask", args[3] if len(args) > 3 else None)
-        prefix = kwargs.get("prefix_length", args[1] if len(args) > 1 else None)
-        visible_tokens = None
-        if attention is not None:
-            if attention.ndim == 4:
-                visible_tokens = int(attention[0, 0, 0, :prefix].eq(0).sum())
-            elif attention.ndim == 2:
-                visible_tokens = int(attention[0, :prefix].ne(0).sum())
-            else:
-                raise ValueError("Unexpected native Cosmos3-Edge expert attention mask")
+        # The pool holds the first CoT's tokens: its visible prompt, then its CoT up to and
+        # including the anchor. Other CoTs can be longer, so their length is no bound.
+        visible_tokens = int(cot.prefix_mask[0].sum()) + int(cot.offsets[0]) - cot.prompt_length
         features["stage2"] = pool.features(kin, visible_tokens)
         if controller is not None:
             if "stage2" in forced_routes:
                 controller.select("stage2", *forced_routes["stage2"])
             else:
                 controller.route("stage2", features["stage2"], top_k)
-        return sample_actions(*args, **kwargs)
+        return sample_actions(cot, diffusion_kwargs)
 
     if native_sampler is None:
         from alpamayo2_edge.models.alpamayo2_edge import Alpamayo2Edge

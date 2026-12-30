@@ -9,7 +9,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = "==3.12.*"
 dependencies = [
-  "alpamayo2-edge @ git+https://github.com/NVlabs/alpamayo2-edge.git@02f55a7aeabc1a2b9f7a80445c08e40bddc89f5e",
+  "alpamayo2-edge @ git+https://github.com/NVlabs/alpamayo2-edge.git@ea445d05eec2c3dbb851e610cd141ace624a3212",
   "accelerate>=1.12.0",
   "av>=16.0.1",
   "einops>=0.8.1",
@@ -81,7 +81,7 @@ override-dependencies = ["deepspeed==0.19.1"]
 
 [tool.uv.sources]
 alpamayo-recipes = { path = "../../src", editable = true }
-alpamayo2-edge = { git = "https://github.com/NVlabs/alpamayo2-edge.git", rev = "02f55a7aeabc1a2b9f7a80445c08e40bddc89f5e" }
+alpamayo2-edge = { git = "https://github.com/NVlabs/alpamayo2-edge.git", rev = "ea445d05eec2c3dbb851e610cd141ace624a3212" }
 
 [tool.ruff]
 line-length = 100
